@@ -144,6 +144,15 @@ internal fun GroupRoomPage(
     var speechRecognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
     var partialTranscript by remember { mutableStateOf("") }
 
+    val attachFilesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val warning = room.addAttachments(context, uris)
+            localError = warning
+        }
+    }
+
     fun destroyRecognizer() {
         speechRecognizer?.let { recognizer ->
             runCatching { recognizer.cancel() }
