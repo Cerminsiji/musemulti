@@ -53,6 +53,8 @@ import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AlternateEmail
 import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
@@ -208,6 +210,10 @@ internal fun GroupRoomPage(
             room.transcribeRecordedAudio(wavBytes) { errMsg ->
                 if (errMsg != null) {
                     localError = errMsg
+                } else if (room.callMemberIds.isNotEmpty()) {
+                    // Voice-call turn: send the transcript straight to the
+                    // accounts in the call; their reply is read aloud.
+                    localError = room.send(context)
                 } else {
                     localError = null
                     runCatching { composerFocusRequester.requestFocus() }
@@ -627,18 +633,13 @@ internal fun GroupRoomPage(
                             message = msg,
                             members = room.members,
                             onSwipeReply = { swipedMsg ->
-                                val matchedMember = room.startReplyTo(swipedMsg)
-                                if (matchedMember != null) {
-                                    onWakeAccount(matchedMember.account)
-                                }
+                                // Tagging only; the account wakes on send.
+                                room.startReplyTo(swipedMsg)
                                 runCatching { composerFocusRequester.requestFocus() }
                                 localError = null
                             },
                             onSwipeTagOnly = { swipedMsg ->
-                                val matchedMember = room.tagMemberOnlyFromMessage(swipedMsg)
-                                if (matchedMember != null) {
-                                    onWakeAccount(matchedMember.account)
-                                }
+                                room.tagMemberOnlyFromMessage(swipedMsg)
                                 runCatching { composerFocusRequester.requestFocus() }
                                 localError = null
                             },
@@ -675,7 +676,6 @@ internal fun GroupRoomPage(
                                 .fillMaxWidth()
                                 .clickable {
                                     room.insertMention(member)
-                                    onWakeAccount(member.account)
                                     localError = null
                                 }
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -807,6 +807,58 @@ internal fun GroupRoomPage(
                             SelectedRecipientChip(
                                 member = member,
                                 onRemove = { room.removeSelectedMember(member) }
+                            )
+                        }
+                    }
+                }
+
+                // Voice call: only the selected (tagged) accounts take part.
+                if (selectedMembers.isNotEmpty() || room.callMemberIds.isNotEmpty()) {
+                    val callActive = room.callMemberIds.isNotEmpty()
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (callActive) MuseColors.AccentSoft else MuseColors.SurfaceSoft,
+                        border = BorderStroke(1.dp, MuseColors.AccentBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (callActive) Icons.Rounded.Call else Icons.Rounded.CallEnd,
+                                contentDescription = null,
+                                tint = MuseColors.Accent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = if (callActive) {
+                                    "Call aktif. Ketuk mic, bicara, lalu Stop: jawaban dibacakan."
+                                } else {
+                                    "Call suara dengan akun terpilih (${selectedMembers.size})"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MuseColors.TextPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = if (callActive) "Akhiri" else "Mulai Call",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = if (callActive) MuseColors.StatusDanger else MuseColors.Accent,
+                                modifier = Modifier
+                                    .clickable {
+                                        if (callActive) {
+                                            room.endCall()
+                                        } else {
+                                            room.startCall(selectedMembers)
+                                            // Explicit call: wake only its participants.
+                                            selectedMembers.forEach { onWakeAccount(it.account) }
+                                        }
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
                             )
                         }
                     }
