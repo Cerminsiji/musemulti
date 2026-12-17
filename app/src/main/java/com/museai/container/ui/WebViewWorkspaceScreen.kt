@@ -75,6 +75,7 @@ fun WebViewWorkspaceScreen(
 ) {
     var loadProgress by remember(activeAccount.id) { mutableIntStateOf(0) }
     var showBlankOverlay by remember(activeAccount.id) { mutableStateOf(false) }
+    var currentWebView by remember(activeAccount.id) { mutableStateOf<WebView?>(null) }
 
     // Blank watchdog: if a switched-to WebView is still on about:blank after
     // a grace period, reload its saved URL once and say so on screen instead
@@ -90,7 +91,6 @@ fun WebViewWorkspaceScreen(
             )
         }
     }
-    var currentWebView by remember(activeAccount.id) { mutableStateOf<WebView?>(null) }
     var switcherMenuExpanded by remember(activeAccount.id) { mutableStateOf(false) }
     var moreMenuExpanded by remember(activeAccount.id) { mutableStateOf(false) }
 

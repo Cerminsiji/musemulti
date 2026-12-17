@@ -12,7 +12,7 @@ internal class VoiceCallManager(context: Context) {
     @Volatile
     private var ready = false
 
-    private val tts = TextToSpeech(context.applicationContext) { status ->
+    private val tts: TextToSpeech = TextToSpeech(context.applicationContext) { status ->
         if (status == TextToSpeech.SUCCESS) {
             val result = tts.setLanguage(Locale("id", "ID"))
             if (result == TextToSpeech.LANG_MISSING_DATA ||
@@ -29,7 +29,7 @@ internal class VoiceCallManager(context: Context) {
         val clean = rawText
             .replace(Regex("(?m)^#{1,6}\\s*"), "")
             .replace(Regex("[*_`>#]+"), "")
-            .replace(Regex("\\[(.*?)]\\(.*?\)"), "$1")
+            .replace(Regex("""\[(.*?)]\(.*?\)"""), "$1")
             .trim()
         if (clean.isEmpty()) return
         // TextToSpeech has an utterance length limit; queue in chunks.
