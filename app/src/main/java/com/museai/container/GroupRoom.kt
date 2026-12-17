@@ -44,7 +44,7 @@ internal data class PendingGroupAttachment(
 
 internal class GroupRoom(
     private val scope: CoroutineScope,
-    private val spaceClient: CloudflareSpaceClient,
+    private val spaceClient: LocalSpaceStore,
     private val webBridge: SpaceWebViewBridge? = null,
     private val onAccountTurnFinished: (String) -> Unit = {},
     private val onAccountIdle: (String) -> Unit = {},
@@ -76,8 +76,6 @@ internal class GroupRoom(
     var isLoadingMessages by mutableStateOf(false)
         private set
     var isSending by mutableStateOf(false)
-        private set
-    var isTranscribingVoice by mutableStateOf(false)
         private set
     var dispatchStatus by mutableStateOf<String?>(null)
         private set
@@ -130,12 +128,12 @@ internal class GroupRoom(
         errorMessage = null
         if (!saved.isConfigured) {
             isConnected = false
-            connectionStatus = "URL Cloudflare Worker belum diisi"
+            connectionStatus = "Ruang lokal belum siap"
             onResult(false, connectionStatus!!)
             return
         }
         isTestingConnection = true
-        connectionStatus = "Menguji koneksi Space..."
+        connectionStatus = "Menyiapkan ruang lokal..."
         scope.launch {
             val res = spaceClient.testHealth(saved)
             isTestingConnection = false
@@ -146,7 +144,7 @@ internal class GroupRoom(
                 onResult(true, okMsg)
             }.onFailure { err ->
                 isConnected = false
-                val msg = err.localizedMessage ?: "Gagal terhubung ke Cloudflare Space"
+                val msg = err.localizedMessage ?: "Gagal menyiapkan ruang lokal"
                 connectionStatus = msg
                 onResult(false, msg)
             }
@@ -339,37 +337,6 @@ internal class GroupRoom(
         draft = "$current$sep$clean"
     }
 
-    fun transcribeRecordedAudio(
-        audioBytes: ByteArray,
-        onFinished: (errorMsg: String?) -> Unit = {}
-    ) {
-        if (isTranscribingVoice) return
-        if (audioBytes.size < 512) {
-            onFinished("Rekaman terlalu pendek. Tahan atau bicara sedikit lebih lama.")
-            return
-        }
-        isTranscribingVoice = true
-        errorMessage = null
-        val activeConfig = config
-        scope.launch {
-            val base64 = withContext(Dispatchers.IO) {
-                Base64.encodeToString(audioBytes, Base64.NO_WRAP)
-            }
-            val result = spaceClient.transcribeAudio(activeConfig, base64, language = "id")
-            isTranscribingVoice = false
-            result.onSuccess { text ->
-                if (text.isNotBlank()) {
-                    appendDictatedText(text)
-                    onFinished(null)
-                } else {
-                    onFinished("Suara tidak terdengar jelas, coba ulangi.")
-                }
-            }.onFailure { err ->
-                onFinished(err.localizedMessage ?: "Gagal mengubah suara menjadi teks.")
-            }
-        }
-    }
-
     fun startCall(targets: List<RoomMember>) {
         val ready = targets.filter { it.hasSavedCookie }
         if (ready.isEmpty()) {
@@ -505,7 +472,7 @@ internal class GroupRoom(
     }
 
     fun send(context: Context): String? {
-        if (!config.isConfigured) return "Atur URL Cloudflare Space terlebih dahulu."
+        if (!config.isConfigured) return "Ruang lokal belum siap."
         if (isSending) return "Sedang mengirim pesan..."
 
         val rawInput = draft.trim()

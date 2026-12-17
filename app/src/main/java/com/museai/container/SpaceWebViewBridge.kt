@@ -17,7 +17,7 @@ import org.json.JSONObject
 import kotlin.coroutines.resume
 
 /**
- * Bridges Cloudflare Space group turns with each account's isolated muse.ai WebView.
+ * Bridges local Muse Space group turns with each account's isolated muse.ai WebView.
  * Runs inside the full-size background host with synthetic native touch pokes and
  * visibility keepalive so muse.ai wakes, submits, and streams replies fully in the background.
  */

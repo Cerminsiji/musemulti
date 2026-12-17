@@ -148,7 +148,7 @@ class MainActivity : ComponentActivity() {
         voiceCallManager = VoiceCallManager(this)
         groupRoom = GroupRoom(
             scope = lifecycleScope,
-            spaceClient = CloudflareSpaceClient(this),
+            spaceClient = LocalSpaceStore(this),
             webBridge = spaceWebViewBridge,
             onAccountTurnFinished = { accountId ->
                 webViewManager.resetUnreadBaseline(accountId)
