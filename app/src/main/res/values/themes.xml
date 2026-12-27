@@ -7,6 +7,17 @@
         <item name="android:windowLightStatusBar">true</item>
     </style>
 
-    <color name="canvas_bg">#F4F6FA</color>
+    <style name="Theme.WarkopMuse.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/warkop_green</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/warkop_splash_icon</item>
+        <item name="windowSplashScreenAnimationDuration">650</item>
+        <item name="postSplashScreenTheme">@style/Theme.WarkopMuse</item>
+        <item name="android:windowBackground">@color/warkop_green</item>
+        <item name="android:statusBarColor">@color/warkop_green</item>
+        <item name="android:navigationBarColor">@color/warkop_green</item>
+    </style>
+
+    <color name="canvas_bg">#FFF6E8</color>
     <color name="nav_light">#FFFFFF</color>
+    <color name="warkop_green">#075E3D</color>
 </resources>

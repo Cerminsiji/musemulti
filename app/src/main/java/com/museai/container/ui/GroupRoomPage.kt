@@ -56,6 +56,7 @@ import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
@@ -67,6 +68,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -113,7 +115,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
+import com.museai.container.DEFAULT_ROOM_DISPLAY_NAME
 import com.museai.container.GroupRoom
+import com.museai.container.MAX_ROOM_DISPLAY_NAME_LENGTH
 import com.museai.container.PendingGroupAttachment
 import com.museai.container.RoomMember
 import com.museai.container.SpaceConfig
@@ -134,6 +138,11 @@ internal fun GroupRoomPage(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     var localError by remember { mutableStateOf<String?>(null) }
+    var showRenameRoomDialog by remember { mutableStateOf(false) }
+    var roomNameDraft by remember(room.config.safeRoomDisplayName) {
+        mutableStateOf(room.config.safeRoomDisplayName)
+    }
+    var roomNameError by remember { mutableStateOf<String?>(null) }
     var draftFieldValue by remember { mutableStateOf(TextFieldValue(room.draft)) }
     val listState = rememberLazyListState()
     val composerFocusRequester = remember { FocusRequester() }
@@ -353,9 +362,16 @@ internal fun GroupRoomPage(
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = "Meja Grup Muse",
+                    text = room.config.safeRoomDisplayName,
                     style = MaterialTheme.typography.headlineSmall.copy(fontSize = 23.sp),
-                    color = MuseColors.TextPrimary
+                    color = MuseColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.clickable {
+                        roomNameDraft = room.config.safeRoomDisplayName
+                        roomNameError = null
+                        showRenameRoomDialog = true
+                    }
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -382,6 +398,25 @@ internal fun GroupRoomPage(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Surface(
+                    onClick = {
+                        roomNameDraft = room.config.safeRoomDisplayName
+                        roomNameError = null
+                        showRenameRoomDialog = true
+                    },
+                    shape = CircleShape,
+                    color = MuseColors.SurfaceWhite,
+                    border = BorderStroke(1.dp, MuseColors.BorderSubtle)
+                ) {
+                    Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "Ganti nama room",
+                            tint = MuseColors.TextPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
                 if (room.config.isConfigured) {
                     Surface(
                         onClick = { room.refreshNow() },
@@ -441,7 +476,7 @@ internal fun GroupRoomPage(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Text(
-                            text = "Meja grup lokal",
+                            text = room.config.safeRoomDisplayName,
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold
@@ -508,10 +543,9 @@ internal fun GroupRoomPage(
                                 .padding(vertical = 32.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(28.dp),
-                                strokeWidth = 2.5.dp,
-                                color = MuseColors.Accent
+                            WarkopCoffeeLoading(
+                                statusText = "Muse lagi ngopi, memuat ${room.config.safeRoomDisplayName}...",
+                                size = 96.dp
                             )
                         }
                     }
@@ -528,12 +562,12 @@ internal fun GroupRoomPage(
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Text(
-                                    text = "Meja grup #${room.config.normalizedRoom} siap",
+                                    text = "${room.config.safeRoomDisplayName} siap ngopi",
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     color = MuseColors.TextPrimary
                                 )
                                 Text(
-                                    text = "Ketik @ di bawah untuk memilih satu atau beberapa akun Muse, lalu kirim pesan. Balasan masuk otomatis ke ruang ini.",
+                                    text = "Meja masih kosong. Ketik @ di bawah untuk memilih satu atau beberapa akun Muse, lalu kirim pesan. Balasan masuk otomatis ke ruang ini.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MuseColors.TextSecondary
                                 )
@@ -836,10 +870,10 @@ internal fun GroupRoomPage(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(14.dp),
-                                strokeWidth = 2.dp,
-                                color = MuseColors.Accent
+                            WarkopCoffeeLoading(
+                                statusText = activeStatus,
+                                size = 30.dp,
+                                compact = true
                             )
                             Text(
                                 text = activeStatus,
@@ -1075,6 +1109,68 @@ internal fun GroupRoomPage(
                 }
             }
         }
+    }
+
+    if (showRenameRoomDialog) {
+        AlertDialog(
+            onDismissRequest = { showRenameRoomDialog = false },
+            title = { Text("Ganti nama room") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = roomNameDraft,
+                        onValueChange = {
+                            roomNameDraft = it.take(MAX_ROOM_DISPLAY_NAME_LENGTH + 10)
+                            roomNameError = null
+                        },
+                        label = { Text("Nama room") },
+                        supportingText = {
+                            Text(
+                                roomNameError
+                                    ?: "Maksimal $MAX_ROOM_DISPLAY_NAME_LENGTH karakter. Riwayat pesan tidak berubah."
+                            )
+                        },
+                        isError = roomNameError != null,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        room.renameRoom(roomNameDraft)
+                            .onSuccess {
+                                showRenameRoomDialog = false
+                                Toast.makeText(context, "Nama room diganti jadi $it", Toast.LENGTH_SHORT).show()
+                            }
+                            .onFailure { roomNameError = it.message }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MuseColors.Accent,
+                        contentColor = Color.White
+                    )
+                ) { Text("Simpan") }
+            },
+            dismissButton = {
+                Row {
+                    androidx.compose.material3.TextButton(
+                        onClick = {
+                            room.resetRoomName()
+                                .onSuccess {
+                                    roomNameDraft = DEFAULT_ROOM_DISPLAY_NAME
+                                    showRenameRoomDialog = false
+                                    Toast.makeText(context, "Nama room direset", Toast.LENGTH_SHORT).show()
+                                }
+                                .onFailure { roomNameError = it.message }
+                        }
+                    ) { Text("Reset") }
+                    androidx.compose.material3.TextButton(
+                        onClick = { showRenameRoomDialog = false }
+                    ) { Text("Batal") }
+                }
+            }
+        )
     }
 }
 

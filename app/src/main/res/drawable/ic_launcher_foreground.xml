@@ -1,36 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <!-- Steam -->
-    <path
-        android:strokeColor="#FFF6E8"
-        android:strokeWidth="4"
-        android:strokeLineCap="round"
-        android:pathData="M43,25c-4,5 4,7 0,12M56,22c-4,5 4,7 0,12M69,25c-4,5 4,7 0,12" />
-    <!-- Coffee cup -->
-    <path
-        android:fillColor="#FFF6E8"
-        android:pathData="M28,43h48l-5,31a8,8 0 0,1 -8,7H41a8,8 0 0,1 -8,-7z" />
-    <path
-        android:fillColor="#7C3F16"
-        android:pathData="M32,48h40l-1.2,7H33.2z" />
-    <!-- Handle -->
-    <path
-        android:strokeColor="#FFF6E8"
-        android:strokeWidth="6"
-        android:pathData="M76,50h3a10,10 0 0,1 0,20h-6" />
-    <!-- W monogram on the cup -->
-    <path
-        android:strokeColor="#14532D"
-        android:strokeWidth="4"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M39,61l5,11 6,-11 6,11 5,-11" />
-    <!-- Saucer -->
-    <path
-        android:fillColor="#D97706"
-        android:pathData="M25,86h58a4,4 0 0,1 -4,6H29a4,4 0 0,1 -4,-6z" />
-</vector>
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/warkop_muse_logo"
+    android:inset="7%" />

@@ -113,7 +113,7 @@ fun SettingsPage(
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Image(
-                                painter = painterResource(id = R.drawable.ic_muse_mascots),
+                                painter = painterResource(id = R.drawable.warkop_muse_logo),
                                 contentDescription = "Warkop Muse",
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier

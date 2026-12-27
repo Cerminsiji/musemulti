@@ -18,8 +18,14 @@ import java.security.SecureRandom
 @Immutable
 data class SpaceConfig(
     val roomName: String = "",
-    val displayName: String = "Anda"
+    val displayName: String = "Anda",
+    val roomDisplayName: String = DEFAULT_ROOM_DISPLAY_NAME
 ) {
+    val safeRoomDisplayName: String
+        get() = roomDisplayName.trim().replace(Regex("\\s+"), " ")
+            .take(MAX_ROOM_DISPLAY_NAME_LENGTH)
+            .ifEmpty { DEFAULT_ROOM_DISPLAY_NAME }
+
     val normalizedRoom: String
         get() = roomName.trim()
             .lowercase()
@@ -42,6 +48,14 @@ data class SpaceMessage(
     val createdAt: Long = 0L
 )
 
+const val DEFAULT_ROOM_DISPLAY_NAME = "Meja Grup Muse"
+const val MAX_ROOM_DISPLAY_NAME_LENGTH = 40
+
+internal fun sanitizeRoomDisplayName(raw: String?): String =
+    (raw ?: "").trim().replace(Regex("\\s+"), " ")
+        .take(MAX_ROOM_DISPLAY_NAME_LENGTH)
+        .ifEmpty { DEFAULT_ROOM_DISPLAY_NAME }
+
 internal class LocalSpaceStore(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -52,32 +66,67 @@ internal class LocalSpaceStore(context: Context) {
         var roomName = (prefs.getString(KEY_ROOM_NAME, "") ?: "").trim()
         val displayName = (prefs.getString(KEY_DISPLAY_NAME, "Anda") ?: "Anda")
             .trim().ifEmpty { "Anda" }
+        val roomDisplayName = sanitizeRoomDisplayName(
+            prefs.getString(KEY_ROOM_DISPLAY_NAME, DEFAULT_ROOM_DISPLAY_NAME)
+        )
         if (roomName.isEmpty()) {
             roomName = generatePrivateRoomId()
-            return saveConfig(SpaceConfig(roomName = roomName, displayName = displayName))
+            return saveConfig(
+                SpaceConfig(
+                    roomName = roomName,
+                    displayName = displayName,
+                    roomDisplayName = roomDisplayName
+                )
+            )
         }
-        return SpaceConfig(roomName = roomName, displayName = displayName)
+        return SpaceConfig(
+            roomName = roomName,
+            displayName = displayName,
+            roomDisplayName = roomDisplayName
+        )
     }
 
     fun saveConfig(config: SpaceConfig): SpaceConfig {
         val clean = SpaceConfig(
             roomName = config.normalizedRoom,
-            displayName = config.displayName.trim().ifEmpty { "Anda" }
+            displayName = config.displayName.trim().ifEmpty { "Anda" },
+            roomDisplayName = sanitizeRoomDisplayName(config.roomDisplayName)
         )
         prefs.edit()
             .putString(KEY_ROOM_NAME, clean.roomName)
             .putString(KEY_DISPLAY_NAME, clean.displayName)
+            .putString(KEY_ROOM_DISPLAY_NAME, clean.roomDisplayName)
             .apply()
         return clean
     }
 
-    fun createFreshPrivateConfig(currentDisplayName: String): SpaceConfig {
+    fun createFreshPrivateConfig(
+        currentDisplayName: String,
+        currentRoomDisplayName: String = DEFAULT_ROOM_DISPLAY_NAME
+    ): SpaceConfig {
         return saveConfig(
             SpaceConfig(
                 roomName = generatePrivateRoomId(),
-                displayName = currentDisplayName.ifBlank { "Anda" }
+                displayName = currentDisplayName.ifBlank { "Anda" },
+                roomDisplayName = sanitizeRoomDisplayName(currentRoomDisplayName)
             )
         )
+    }
+
+    /** Rename only the visible room title; the internal room id and history stay put. */
+    fun renameRoomDisplayName(current: SpaceConfig, newName: String): Result<SpaceConfig> {
+        val cleanName = newName.trim().replace(Regex("\\s+"), " ")
+        return when {
+            cleanName.isEmpty() -> Result.failure(
+                IllegalArgumentException("Nama room tidak boleh kosong")
+            )
+            cleanName.length > MAX_ROOM_DISPLAY_NAME_LENGTH -> Result.failure(
+                IllegalArgumentException(
+                    "Nama room maksimal $MAX_ROOM_DISPLAY_NAME_LENGTH karakter"
+                )
+            )
+            else -> Result.success(saveConfig(current.copy(roomDisplayName = cleanName)))
+        }
     }
 
     private fun generatePrivateRoomId(): String {
@@ -151,7 +200,7 @@ internal class LocalSpaceStore(context: Context) {
      */
     fun buildAgentInstructionPrompt(config: SpaceConfig, member: RoomMember): String {
         return buildString {
-            appendLine("Kamu anggota grup diskusi lokal bernama Muse Space.")
+            appendLine("Kamu anggota grup diskusi lokal bernama ${config.safeRoomDisplayName} (Muse Space lokal).")
             appendLine("- Namamu di grup: ${member.account.label}")
             appendLine("- Handle mention kamu: @${member.mention}")
             appendLine("- Room lokal: ${config.normalizedRoom}")
@@ -224,6 +273,7 @@ internal class LocalSpaceStore(context: Context) {
         private const val PREFS_NAME = "muse_local_space"
         private const val KEY_ROOM_NAME = "room_name"
         private const val KEY_DISPLAY_NAME = "display_name"
+        private const val KEY_ROOM_DISPLAY_NAME = "room_display_name"
         private const val MAX_MESSAGES = 500
     }
 }

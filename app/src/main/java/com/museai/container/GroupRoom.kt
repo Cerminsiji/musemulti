@@ -152,9 +152,22 @@ internal class GroupRoom(
     }
 
     fun createNewPrivateRoom(onResult: (Boolean, String) -> Unit = { _, _ -> }) {
-        val fresh = spaceClient.createFreshPrivateConfig(config.displayName)
+        val fresh = spaceClient.createFreshPrivateConfig(
+            currentDisplayName = config.displayName,
+            currentRoomDisplayName = config.safeRoomDisplayName
+        )
         updateConfig(fresh, onResult)
     }
+
+    /** Rename the visible room title without changing room id or message history. */
+    fun renameRoom(newName: String): Result<String> {
+        return spaceClient.renameRoomDisplayName(config, newName).map { saved ->
+            config = saved
+            saved.safeRoomDisplayName
+        }
+    }
+
+    fun resetRoomName(): Result<String> = renameRoom(DEFAULT_ROOM_DISPLAY_NAME)
 
     fun startPolling() {
         if (!config.isConfigured) return

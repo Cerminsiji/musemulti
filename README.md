@@ -1,9 +1,9 @@
 # Warkop Muse
 
-Warkop Muse adalah aplikasi Android multi-akun untuk `https://muse.ai`, dengan identitas visual warkop yang hangat: krem, cokelat kopi, dan hijau tua.
+Warkop Muse adalah aplikasi Android multi-akun untuk `https://muse.ai`, dengan identitas visual warkop yang hangat: krem, cokelat kopi, dan hijau tua, dengan logo para Muse ngopi bareng, splash screen, dan animasi loading Muse ngopi.
 
 - Package: `com.cerminsiji.warkopmuse`
-- Versi: `1.4.9` (`versionCode 17`)
+- Versi: `1.5.0` (`versionCode 18`)
 - Minimum Android: 8.0 / API 26
 - Setiap akun memakai profil WebView terpisah.
 - Meja Grup/Muse Space tersimpan lokal di perangkat. Tidak ada Cloudflare Worker, server ruang bersama, room token, client key, atau endpoint transkripsi pihak ketiga untuk chat grup.
@@ -28,3 +28,8 @@ Warkop Muse dikembangkan dari fork `Cerminsiji/musemulti` (basis `peraja/muse-mu
 ## Lisensi
 
 MIT. Lihat [LICENSE](LICENSE).
+
+
+## Nama room
+
+Nama room/Meja Grup bisa diganti sendiri dari ikon pensil atau dengan mengetuk judul room di tab grup. Nama tersimpan lokal di perangkat, maksimal 40 karakter, bisa direset ke “Meja Grup Muse”, dan mengganti nama tidak mengubah riwayat pesan.

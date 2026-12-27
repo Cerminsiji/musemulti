@@ -502,12 +502,10 @@ fun WebViewWorkspaceScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    CircularProgressIndicator(color = MuseColors.Accent)
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = "Memuat akun ${activeAccount.label}...",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MuseColors.WorkspaceTextPrimary
+                    WarkopCoffeeLoading(
+                        statusText = "Muse lagi ngopi, memuat akun ${activeAccount.label}...",
+                        size = 104.dp,
+                        textColor = MuseColors.WorkspaceTextPrimary
                     )
                 }
             }

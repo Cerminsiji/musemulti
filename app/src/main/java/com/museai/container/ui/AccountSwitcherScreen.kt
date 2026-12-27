@@ -127,6 +127,7 @@ private fun cardGradientColors(accentId: String): Pair<Color, Color> = when (Acc
 fun AccountSwitcherScreen(
     accounts: List<MuseAccount>,
     groupRoomContent: @Composable () -> Unit,
+    roomDisplayName: String = "Meja Grup Muse",
     selectedHomeTab: HomeTab,
     selectedFilter: AccountFilter,
     telemetry: HomeTelemetry,
@@ -237,6 +238,7 @@ fun AccountSwitcherScreen(
 
             val totalUnread = remember(accounts) { accounts.sumOf { it.unreadCount } }
             EditorialBottomNavBar(
+                roomDisplayName = roomDisplayName,
                 selectedTab = selectedHomeTab,
                 totalUnread = totalUnread,
                 hasUpdateAvailable = availableUpdate != null,
@@ -424,7 +426,7 @@ private fun AccountsPage(
                         modifier = Modifier.weight(1f)
                     ) {
                         Image(
-                            painter = painterResource(id = R.drawable.ic_muse_mascots),
+                            painter = painterResource(id = R.drawable.warkop_muse_logo),
                             contentDescription = "Maskot Warkop Muse",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
@@ -1808,6 +1810,7 @@ internal fun DotMatrixIndicator(
 
 @Composable
 private fun EditorialBottomNavBar(
+    roomDisplayName: String,
     selectedTab: HomeTab,
     totalUnread: Int,
     hasUpdateAvailable: Boolean,
@@ -1864,7 +1867,7 @@ private fun EditorialBottomNavBar(
 
             BottomNavIconItem(
                 icon = Icons.Rounded.Groups,
-                label = "Meja Grup",
+                label = roomDisplayName.take(12),
                 selected = selectedTab == HomeTab.GROUP_ROOM,
                 onClick = { onTabSelected(HomeTab.GROUP_ROOM) }
             )
