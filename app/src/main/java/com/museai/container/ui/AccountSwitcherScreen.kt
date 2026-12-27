@@ -1572,6 +1572,7 @@ private fun CompactMiniAccountTile(
                         )
                     }
                 }
+                }
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
