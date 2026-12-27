@@ -8,7 +8,7 @@
 
 Aplikasi Android multi-akun untuk [muse.ai](https://muse.ai) dengan identitas visual warkop yang hangat: krem, cokelat kopi, karamel, dan hijau tua.
 
-[![Versi](https://img.shields.io/badge/versi-1.6.0-brown)](https://github.com/Cerminsiji/musemulti/tree/build-apk)
+[![Versi](https://img.shields.io/badge/versi-1.6.1-brown)](https://github.com/Cerminsiji/musemulti/tree/build-apk)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-green)](#cara-instal)
 [![Lisensi](https://img.shields.io/badge/lisensi-MIT-blue)](LICENSE)
 
@@ -20,10 +20,10 @@ Aplikasi Android multi-akun untuk [muse.ai](https://muse.ai) dengan identitas vi
 | | |
 |---|---|
 | Package | `com.cerminsiji.warkopmuse` |
-| Versi | `1.6.0` (`versionCode 20`) |
+| Versi | `1.6.1` (`versionCode 21`) |
 | Android minimum | 8.0 / API 26 |
 | Target SDK | 34 |
-| Nama file APK rilis | `Warkop Muse 1.6.0 signed.APK` |
+| Nama file APK rilis | `Warkop Muse 1.6.1 signed.APK` |
 
 ## Tentang
 
@@ -70,7 +70,7 @@ Fitur grupnya bernama **Meja Grup**: ruang lokal untuk memberi tugas ke akun Mus
 
 ## Cara instal
 
-1. Unduh file APK dari [Releases](https://github.com/Cerminsiji/musemulti/releases). Nama file rilis mengikuti format `Warkop Muse <versi> signed.APK`, contohnya `Warkop Muse 1.6.0 signed.APK`.
+1. Unduh file APK dari [Releases](https://github.com/Cerminsiji/musemulti/releases). Nama file rilis mengikuti format `Warkop Muse <versi> signed.APK`, contohnya `Warkop Muse 1.6.1 signed.APK`.
 2. Buka file `.APK` tersebut di HP Android 8.0 atau lebih baru.
 3. Bila diminta, izinkan **“Pasang aplikasi tidak dikenal”** untuk aplikasi yang membuka file APK (mis. File Manager atau browser).
 4. Ketuk **Pasang**, lalu buka Warkop Muse dan tambahkan akun Muse pertamamu.
@@ -81,7 +81,7 @@ Catatan: artifact di tab **Actions** GitHub berbentuk ZIP dan bukan file instala
 
 Versi debug awal (1.4.9/1.5.0) ditandatangani debug key runner GitHub yang bisa berubah tiap build. Mulai 1.5.1, APK ditandatangani **keystore persisten** yang sama untuk rilis berikutnya.
 
-Karena tanda tangannya berbeda, APK 1.5.1/1.6.0 **tidak bisa menimpa** instalasi debug lama. Uninstall Warkop Muse versi debug lama sekali, lalu pasang versi bertanda tangan persisten. Data lokal aplikasi lama bisa hilang saat uninstall. Setelah itu, update berikutnya dengan keystore yang sama dan `versionCode` lebih tinggi bisa menimpa normal, termasuk lewat auto-update.
+Karena tanda tangannya berbeda, APK 1.5.1/1.6.0/1.6.1 **tidak bisa menimpa** instalasi debug lama. Uninstall Warkop Muse versi debug lama sekali, lalu pasang versi bertanda tangan persisten. Data lokal aplikasi lama bisa hilang saat uninstall. Setelah itu, update berikutnya dengan keystore yang sama dan `versionCode` lebih tinggi bisa menimpa normal, termasuk lewat auto-update.
 
 ## Update dan auto-update
 
@@ -119,7 +119,7 @@ Urutan rilis versi berikutnya:
 
 1. Naikkan `versionName` dan `versionCode` di `app/build.gradle.kts`, lalu push ke branch `build-apk`.
 2. Pastikan empat GitHub Secrets signing sudah terpasang (lihat di bawah).
-3. Buat tag yang cocok dengan `versionName`, misalnya `versionName 1.6.0` → tag `v1.6.0`, dari commit terbaru branch `build-apk`.
+3. Buat tag yang cocok dengan `versionName`, misalnya `versionName 1.6.1` → tag `v1.6.1`, dari commit terbaru branch `build-apk`.
 4. Workflow membangun APK, menamainya `Warkop Muse <versi> signed.APK` beserta file `.sha256`, lalu membuat GitHub Release non-draft/non-prerelease/latest.
 5. Update checker di aplikasi membaca release latest tersebut dan menemukan file `.APK`.
 

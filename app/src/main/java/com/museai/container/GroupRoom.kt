@@ -51,7 +51,9 @@ internal class GroupRoom(
     private val onAgentReply: (RoomMember, String) -> Unit = { _, _ -> },
     private val onCallEnded: () -> Unit = {}
 ) {
-    var config by mutableStateOf(spaceClient.loadConfig())
+    var config by mutableStateOf(
+        runCatching { spaceClient.loadConfig() }.getOrDefault(SpaceConfig())
+    )
         private set
     var members by mutableStateOf<List<RoomMember>>(emptyList())
         private set

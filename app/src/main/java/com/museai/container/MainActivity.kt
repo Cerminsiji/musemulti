@@ -10,7 +10,10 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.view.Display
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
@@ -81,6 +84,12 @@ import java.io.File
 
 
 class MainActivity : ComponentActivity() {
+    private companion object {
+        const val TAG = "WarkopMuseStartup"
+        const val SPLASH_MAX_DURATION_MS = 1_200L
+        const val SPLASH_HARD_TIMEOUT_MS = 1_500L
+    }
+
     private lateinit var accountRepository: AccountRepository
     private lateinit var telemetryCollector: TelemetryCollector
     private lateinit var backgroundWebViewHost: FrameLayout
@@ -201,9 +210,20 @@ class MainActivity : ComponentActivity() {
     private var sleepDelaySeconds by mutableIntStateOf(45)
     private var isAppForeground = false
 
+    // Splash state lives on the Activity, not inside composition. A plain
+    // `mutableStateOf` created in setContent without remember is recreated
+    // on every recomposition, which can resurrect the splash forever when
+    // telemetry/update/account state keeps changing behind it.
+    private var showWarkopSplash by mutableStateOf(true)
+    private var splashDismissJob: Job? = null
+    private val splashTimeoutHandler = Handler(Looper.getMainLooper())
+    private var startupWarningMessage: String? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        val startupStartedAt = SystemClock.elapsedRealtime()
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        scheduleSplashDismissal(startupStartedAt)
 
         enableHighRefreshRate()
         configureSystemBars(isHome = true)
@@ -246,27 +266,38 @@ class MainActivity : ComponentActivity() {
             },
             onCallEnded = { voiceCallManager.stop() }
         )
-        accounts = accountRepository.loadAccounts()
-        dailyActivity = accountRepository.loadRecentDailyActivity()
+        // Startup must never wait for network, WebView, or an online account.
+        // Local data is loaded defensively: damaged/legacy preferences fall
+        // back to safe defaults and the main UI still opens.
+        accounts = runCatching { accountRepository.loadAccounts() }
+            .onFailure {
+                Log.w(TAG, "Account data could not be loaded; opening with an empty list", it)
+                startupWarningMessage = "Data akun lama tidak terbaca. UI tetap dibuka; coba impor backup bila perlu."
+            }
+            .getOrDefault(emptyList())
+        dailyActivity = runCatching { accountRepository.loadRecentDailyActivity() }
+            .getOrDefault(emptyList())
         installedVersion = GitHubUpdateManager.getInstalledVersionName(this)
-        val appPrefs = getSharedPreferences("muse_app_prefs", MODE_PRIVATE)
-        cardSoundEnabled = appPrefs.getBoolean("card_sound_enabled", true)
-        backgroundMonitorEnabled = appPrefs.getBoolean("bg_monitor_enabled", true)
-        themeMode = ThemeMode.entries.firstOrNull {
-            it.name == appPrefs.getString("theme_mode", ThemeMode.SYSTEM.name)
-        } ?: ThemeMode.SYSTEM
-        autoUpdateEnabled = appPrefs.getBoolean("auto_update_enabled", true)
-        maxWarmWebViews = appPrefs.getInt("max_warm_webviews", 3).coerceIn(1, 4)
-        sleepDelaySeconds = appPrefs.getInt("sleep_delay_seconds", 45)
-            .takeIf { it in setOf(15, 45, 120, 300) } ?: 45
+        runCatching {
+            val appPrefs = getSharedPreferences("muse_app_prefs", MODE_PRIVATE)
+            cardSoundEnabled = appPrefs.getBoolean("card_sound_enabled", true)
+            backgroundMonitorEnabled = appPrefs.getBoolean("bg_monitor_enabled", true)
+            themeMode = ThemeMode.entries.firstOrNull {
+                it.name == appPrefs.getString("theme_mode", ThemeMode.SYSTEM.name)
+            } ?: ThemeMode.SYSTEM
+            autoUpdateEnabled = appPrefs.getBoolean("auto_update_enabled", true)
+            maxWarmWebViews = appPrefs.getInt("max_warm_webviews", 3).coerceIn(1, 4)
+            sleepDelaySeconds = appPrefs.getInt("sleep_delay_seconds", 45)
+                .takeIf { it in setOf(15, 45, 120, 300) } ?: 45
+        }.onFailure {
+            Log.w(TAG, "App preferences could not be loaded; using defaults", it)
+            startupWarningMessage = "Pengaturan lama tidak terbaca. Warkop Muse dibuka dengan pengaturan aman."
+        }
         webViewManager.maxWarmWebViews = maxWarmWebViews
         CardSoundEffects.enabled = cardSoundEnabled
-        MuseNotificationHelper.ensureChannels(this)
-        requestNotificationPermissionIfNeeded()
+        runCatching { MuseNotificationHelper.ensureChannels(this) }
+            .onFailure { Log.w(TAG, "Notification channels could not be created", it) }
         handleNotificationIntent(intent)
-        if (autoUpdateEnabled) {
-            checkForAppUpdate(manual = false)
-        }
 
         if (!webViewManager.isMultiProfileSupported) {
             Toast.makeText(
@@ -278,11 +309,6 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             MuseVaultTheme(themeMode = themeMode) {
-                var showWarkopSplash by mutableStateOf(true)
-                LaunchedEffect(Unit) {
-                    delay(950L)
-                    showWarkopSplash = false
-                }
                 val activeAccount = accounts.firstOrNull { it.id == activeAccountId }
 
                 LaunchedEffect(activeAccountId, selectedHomeTab) {
@@ -572,7 +598,7 @@ class MainActivity : ComponentActivity() {
 
                 AnimatedVisibility(
                     visible = showWarkopSplash,
-                    exit = fadeOut()
+                    exit = fadeOut(animationSpec = androidx.compose.animation.core.tween(180))
                 ) {
                     Column(
                         modifier = Modifier
@@ -613,6 +639,58 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+
+        // Deferred startup work runs only after the splash deadline and in
+        // the background. Slow/offline network can delay the update result,
+        // never the first usable screen.
+        lifecycleScope.launch {
+            delay(SPLASH_MAX_DURATION_MS + 400L)
+            startupWarningMessage?.let { message ->
+                Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+                startupWarningMessage = null
+            }
+            requestNotificationPermissionIfNeeded()
+            if (autoUpdateEnabled) {
+                checkForAppUpdate(manual = false)
+            }
+            Log.i(
+                TAG,
+                "Startup UI ready in ${SystemClock.elapsedRealtime() - startupStartedAt} ms; " +
+                    "accounts=${accounts.size}, splashVisible=$showWarkopSplash"
+            )
+        }
+    }
+
+    private fun scheduleSplashDismissal(startupStartedAt: Long) {
+        splashDismissJob?.cancel()
+        splashTimeoutHandler.removeCallbacksAndMessages(null)
+
+        // Primary path: a lifecycle coroutine independent of recomposition.
+        splashDismissJob = lifecycleScope.launch {
+            delay(SPLASH_MAX_DURATION_MS)
+            dismissSplash(startupStartedAt, "coroutine")
+        }
+
+        // Hard fallback on the main looper. Even if composition keeps
+        // recomposing or a startup coroutine is delayed, the overlay is
+        // removed shortly after the splash deadline.
+        splashTimeoutHandler.postDelayed(
+            { dismissSplash(startupStartedAt, "handler-timeout") },
+            SPLASH_HARD_TIMEOUT_MS
+        )
+    }
+
+    private fun dismissSplash(startupStartedAt: Long, source: String) {
+        if (!showWarkopSplash) return
+        showWarkopSplash = false
+        splashDismissJob?.cancel()
+        splashDismissJob = null
+        splashTimeoutHandler.removeCallbacksAndMessages(null)
+        Log.i(
+            TAG,
+            "Splash dismissed by $source after " +
+                "${SystemClock.elapsedRealtime() - startupStartedAt} ms"
+        )
     }
 
     override fun onResume() {
@@ -1223,6 +1301,8 @@ class MainActivity : ComponentActivity() {
             appendLine("Akun: ${accounts.size} • WebView hangat: ${webViewManager.warmCount}/$maxWarmWebViews")
             appendLine("Data profil: ${formatBytesForDiagnostics(telemetry.profileStorageBytes)}")
             appendLine("Ruang bebas: ${"%.1f".format(telemetry.deviceFreeGb)} GB")
+            appendLine("Splash: ${if (showWarkopSplash) "masih tampil" else "sudah hilang"} • batas ${SPLASH_HARD_TIMEOUT_MS} ms")
+            appendLine("Startup warning: ${startupWarningMessage ?: "tidak ada"}")
             append("Update repo: Cerminsiji/musemulti • branch build-apk")
         }
     }
@@ -1325,6 +1405,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        splashDismissJob?.cancel()
+        splashDismissJob = null
+        splashTimeoutHandler.removeCallbacksAndMessages(null)
         sleepJobs.values.forEach { it.cancel() }
         sleepJobs.clear()
         if (::voiceCallManager.isInitialized) voiceCallManager.shutdown()
