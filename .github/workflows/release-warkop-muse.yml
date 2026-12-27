@@ -1,0 +1,175 @@
+name: Release Warkop Muse
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag rilis, harus cocok dengan versionName. Contoh: v1.5.1"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-warkop-muse-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout tag or build-apk branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && 'build-apk' || github.ref }}
+          fetch-depth: 0
+
+      - name: Resolve and validate version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION_NAME="$(grep -E 'versionName[[:space:]]*=' app/build.gradle.kts | head -1 | sed -E 's/.*"([^"]+)".*/\1/')"
+          VERSION_CODE="$(grep -E 'versionCode[[:space:]]*=' app/build.gradle.kts | head -1 | sed -E 's/[^0-9]//g')"
+          if [ -z "$VERSION_NAME" ] || [ -z "$VERSION_CODE" ]; then
+            echo "::error::versionName/versionCode tidak ditemukan di app/build.gradle.kts"
+            exit 1
+          fi
+          if [ "$TAG" != "v$VERSION_NAME" ]; then
+            echo "::error::Tag $TAG tidak cocok dengan versionName $VERSION_NAME. Gunakan tag v$VERSION_NAME."
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "apk_name=warkop-muse-$VERSION_NAME.apk" >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      # Persistent signing is required for Android in-place updates.
+      # Configure these repository secrets in GitHub Settings > Secrets and
+      # variables > Actions. Never commit the keystore or passwords:
+      #   WARKOP_KEYSTORE_BASE64, WARKOP_KEYSTORE_PASSWORD,
+      #   WARKOP_KEY_ALIAS, WARKOP_KEY_PASSWORD
+      # Without them this workflow falls back to a debug APK. A fresh GitHub
+      # runner creates a different debug key, so that APK may not install as
+      # an update over a previously shared Warkop Muse APK.
+      - name: Prepare persistent signing if secrets exist
+        id: signing
+        shell: bash
+        env:
+          WARKOP_KEYSTORE_BASE64: ${{ secrets.WARKOP_KEYSTORE_BASE64 }}
+          WARKOP_KEYSTORE_PASSWORD: ${{ secrets.WARKOP_KEYSTORE_PASSWORD }}
+          WARKOP_KEY_ALIAS: ${{ secrets.WARKOP_KEY_ALIAS }}
+          WARKOP_KEY_PASSWORD: ${{ secrets.WARKOP_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "$WARKOP_KEYSTORE_BASE64" ] && [ -n "$WARKOP_KEYSTORE_PASSWORD" ] && [ -n "$WARKOP_KEY_ALIAS" ] && [ -n "$WARKOP_KEY_PASSWORD" ]; then
+            printf '%s' "$WARKOP_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/warkop-muse-release.jks"
+            cat > keystore.properties <<EOF
+          storeFile=$RUNNER_TEMP/warkop-muse-release.jks
+          storePassword=$WARKOP_KEYSTORE_PASSWORD
+          keyAlias=$WARKOP_KEY_ALIAS
+          keyPassword=$WARKOP_KEY_PASSWORD
+          EOF
+            echo "WARKOP_KEYSTORE_FILE=$RUNNER_TEMP/warkop-muse-release.jks" >> "$GITHUB_ENV"
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+            echo "Persistent release signing enabled from GitHub Secrets."
+          else
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+            echo "::warning::Signing secrets belum lengkap. Build memakai debug key runner; APK bisa gagal menimpa instalasi lama karena signing key berbeda."
+          fi
+
+      - name: Build APK
+        shell: bash
+        env:
+          WARKOP_KEYSTORE_PASSWORD: ${{ secrets.WARKOP_KEYSTORE_PASSWORD }}
+          WARKOP_KEY_ALIAS: ${{ secrets.WARKOP_KEY_ALIAS }}
+          WARKOP_KEY_PASSWORD: ${{ secrets.WARKOP_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          if [ "${{ steps.signing.outputs.mode }}" = "release" ]; then
+            TASK="assembleRelease"
+          else
+            TASK="assembleDebug"
+          fi
+          ./gradlew "$TASK" --stacktrace --no-daemon \
+            -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+            -Pkotlin.compiler.execution.strategy=daemon \
+            -Pkotlin.daemon.jvmargs="-Xmx2g"
+
+      - name: Rename APK for release
+        id: apk
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          if [ "${{ steps.signing.outputs.mode }}" = "release" ]; then
+            SRC="app/build/outputs/apk/release/app-release.apk"
+          else
+            SRC="app/build/outputs/apk/debug/app-debug.apk"
+          fi
+          test -f "$SRC"
+          cp "$SRC" "dist/${{ steps.version.outputs.apk_name }}"
+          sha256sum "dist/${{ steps.version.outputs.apk_name }}" | tee "dist/${{ steps.version.outputs.apk_name }}.sha256"
+          echo "path=dist/${{ steps.version.outputs.apk_name }}" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.version.outputs.tag }}"
+          VERSION="${{ steps.version.outputs.version_name }}"
+          CODE="${{ steps.version.outputs.version_code }}"
+          MODE="${{ steps.signing.outputs.mode }}"
+          cat > release-notes.md <<EOF
+          ## Warkop Muse $VERSION
+
+          - Package: \`com.cerminsiji.warkopmuse\`
+          - Version code: $CODE
+          - Source branch: \`build-apk\`
+          - Signing mode: $MODE
+          - Chat Meja Grup/Muse Space tersimpan lokal di perangkat, tanpa server ruang bersama pihak ketiga.
+          - Nama room bisa diganti dari ikon pensil atau judul room.
+          - Logo para Muse ngopi bareng, splash screen, dan animasi loading Muse ngopi.
+
+          Catatan update Android: APK hanya bisa menimpa instalasi lama bila package sama, versionCode lebih tinggi, dan signing key sama. Gunakan signing persisten lewat GitHub Secrets untuk rilis update berikutnya.
+          EOF
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${{ steps.apk.outputs.path }}" "${{ steps.apk.outputs.path }}.sha256" --clobber
+            gh release edit "$TAG" --title "Warkop Muse $VERSION" --notes-file release-notes.md --draft=false --prerelease=false --latest
+          else
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+              gh release create "$TAG" "${{ steps.apk.outputs.path }}" "${{ steps.apk.outputs.path }}.sha256" \
+                --target build-apk \
+                --title "Warkop Muse $VERSION" \
+                --notes-file release-notes.md \
+                --latest
+            else
+              gh release create "$TAG" "${{ steps.apk.outputs.path }}" "${{ steps.apk.outputs.path }}.sha256" \
+                --title "Warkop Muse $VERSION" \
+                --notes-file release-notes.md \
+                --latest
+            fi
+          fi
