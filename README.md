@@ -9,7 +9,7 @@ Warkop Muse adalah aplikasi Android multi-akun untuk `https://muse.ai`, dengan i
 - Meja Grup/Muse Space tersimpan lokal di perangkat. Tidak ada Cloudflare Worker, server ruang bersama, room token, client key, atau endpoint transkripsi pihak ketiga untuk chat grup.
 - Estafet grup hanya membangunkan akun yang di-tag melalui WebView `muse.ai` akun tersebut.
 - Dikte suara hanya memakai pengenalan suara on-device bila tersedia; bila tidak tersedia, aplikasi meminta pengguna mengetik manual.
-- Update checker diarahkan ke repo `Cerminsiji/multimuse`. Bila repo/release belum aktif, pemeriksaan gagal dengan aman dan tidak mengunduh APK dari repo lama.
+- Update checker memakai GitHub Releases repo `Cerminsiji/musemulti`; source/build berada di branch `build-apk` (https://github.com/Cerminsiji/musemulti/tree/build-apk).
 
 ## Build
 
