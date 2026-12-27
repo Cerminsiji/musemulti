@@ -33,3 +33,16 @@ MIT. Lihat [LICENSE](LICENSE).
 ## Nama room
 
 Nama room/Meja Grup bisa diganti sendiri dari ikon pensil atau dengan mengetuk judul room di tab grup. Nama tersimpan lokal di perangkat, maksimal 40 karakter, bisa direset ke “Meja Grup Muse”, dan mengganti nama tidak mengubah riwayat pesan.
+
+## Auto-release
+
+Workflow `.github/workflows/release-warkop-muse.yml` berjalan saat tag `v*` dipush atau lewat **workflow_dispatch** dengan input tag. Tag harus cocok dengan `versionName` di `app/build.gradle.kts` (mis. `versionName 1.5.0` → tag `v1.5.0`). Workflow membuat GitHub Release non-draft/non-prerelease/latest dengan APK `warkop-muse-<version>.apk`, sehingga endpoint `releases/latest` yang dibaca update checker menemukan file `.apk`.
+
+Untuk update Android yang bisa menimpa instalasi lama, package harus sama, `versionCode` harus naik, dan signing key harus sama. Atur GitHub Secrets berikut di **Settings → Secrets and variables → Actions** (jangan commit keystore/password ke repo):
+
+- `WARKOP_KEYSTORE_BASE64`
+- `WARKOP_KEYSTORE_PASSWORD`
+- `WARKOP_KEY_ALIAS`
+- `WARKOP_KEY_PASSWORD`
+
+Tanpa secrets itu workflow fallback ke APK debug. Debug key di runner GitHub bisa berubah, jadi APK debug hasil auto-release mungkin tidak bisa menimpa APK Warkop Muse yang sudah terpasang.
