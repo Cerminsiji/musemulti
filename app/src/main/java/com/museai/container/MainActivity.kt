@@ -890,7 +890,7 @@ class MainActivity : ComponentActivity() {
                     if (manual) {
                         Toast.makeText(
                             this@MainActivity,
-                            "Muse Multi sudah versi terbaru (v${result.currentVersion})",
+                            "Warkop Muse sudah versi terbaru (v${result.currentVersion})",
                             Toast.LENGTH_SHORT
                         ).show()
                     }

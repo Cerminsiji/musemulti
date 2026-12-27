@@ -16,5 +16,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "MuseMulti"
+rootProject.name = "WarkopMuse"
 include(":app")

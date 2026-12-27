@@ -440,7 +440,7 @@ private fun AccountsPage(
 
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = "Muse Multi",
+                                text = "Warkop Muse",
                                 style = MaterialTheme.typography.headlineSmall.copy(fontSize = 21.sp),
                                 color = MuseColors.TextPrimary,
                                 maxLines = 1,

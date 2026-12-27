@@ -478,10 +478,10 @@ internal class SpaceWebViewBridge(
             }
             if (senderLabel != null) {
                 appendLine("Pesan estafet dari $senderLabel untuk kamu: $latestUserText")
-                appendLine("Pesan terbaru adalah tugas estafet dari $senderLabel yang men-tag kamu di Muse Multi. Kerjakan tugas itu sampai tuntas menggunakan kemampuan dan tools Muse yang tersedia pada akun ini.")
+                appendLine("Pesan terbaru adalah tugas estafet dari $senderLabel yang men-tag kamu di Warkop Muse. Kerjakan tugas itu sampai tuntas menggunakan kemampuan dan tools Muse yang tersedia pada akun ini.")
             } else {
                 appendLine("Pesan untuk kamu: $latestUserText")
-                appendLine("Pesan terbaru adalah tugas spesifik dari pengguna yang men-tag kamu di Muse Multi. Kerjakan tugas itu sampai tuntas menggunakan kemampuan dan tools Muse yang tersedia pada akun ini.")
+                appendLine("Pesan terbaru adalah tugas spesifik dari pengguna yang men-tag kamu di Warkop Muse. Kerjakan tugas itu sampai tuntas menggunakan kemampuan dan tools Muse yang tersedia pada akun ini.")
             }
             appendLine("Lakukan tindakan yang diminta sebelum membalas. Jangan berhenti pada rencana, konfirmasi, atau ringkasan cara mengerjakannya.")
             appendLine("Gunakan hanya informasi dan sumber yang jelas diperlukan untuk tugas tersebut. Jika tugas secara spesifik meminta memakai sidechat, memori, workspace, atau file tertentu, gunakan hanya konteks yang relevan dari sumber itu untuk menyelesaikannya. Jangan membuka atau mengungkap materi pribadi lain yang tidak diminta.")

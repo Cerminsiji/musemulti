@@ -18,11 +18,11 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.peraja.musemulti"
+        applicationId = "com.cerminsiji.warkopmuse"
         minSdk = 26
         targetSdk = 34
-        versionCode = 16
-        versionName = "1.4.8"
+        versionCode = 17
+        versionName = "1.4.9"
 
     }
 

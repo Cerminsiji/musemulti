@@ -197,21 +197,16 @@ internal fun GroupRoomPage(
     fun startVoiceCapture() {
         localError = null
         cancelVoiceCapture()
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            localError = "Pengenalan suara tidak tersedia di perangkat ini."
+        // Voice input is deliberately on-device only. Do not fall back to a
+        // system recognition service, which may send audio to a third party.
+        if (
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+        ) {
+            localError = "Pengenalan suara lokal tidak tersedia di perangkat ini. Ketik pesan secara manual."
             return
         }
-        // Prefer on-device recognition where the platform offers it
-        // (Android 12+); older devices use the system recognition service.
-        // Either way there is no Cloudflare/Worker transcription endpoint.
-        val recognizer = if (
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
-        ) {
-            SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-        } else {
-            SpeechRecognizer.createSpeechRecognizer(context)
-        }
+        val recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
         speechRecognizer = recognizer
         recognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {}

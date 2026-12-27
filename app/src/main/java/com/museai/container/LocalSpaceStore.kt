@@ -156,7 +156,7 @@ internal class LocalSpaceStore(context: Context) {
             appendLine("- Handle mention kamu: @${member.mention}")
             appendLine("- Room lokal: ${config.normalizedRoom}")
             appendLine()
-            appendLine("Grup ini tersimpan lokal di perangkat pengguna dan tidak memakai server ruang bersama. Pesan grup akan diteruskan ke chat ini oleh aplikasi Muse Multi saat kamu di-tag. Balas pesan yang diteruskan itu dengan ringkas dan jelas; sebut @handle anggota lain bila perlu estafet.")
+            appendLine("Grup ini tersimpan lokal di perangkat pengguna dan tidak memakai server ruang bersama. Pesan grup akan diteruskan ke chat ini oleh aplikasi Warkop Muse saat kamu di-tag. Balas pesan yang diteruskan itu dengan ringkas dan jelas; sebut @handle anggota lain bila perlu estafet.")
         }
     }
 
