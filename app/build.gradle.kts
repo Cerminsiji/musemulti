@@ -13,6 +13,17 @@ val keystoreProperties = Properties().apply {
     }
 }
 
+// Persistent release signing: environment variables (CI / GitHub Secrets)
+// take precedence over a local keystore.properties file. Never hardcode
+// the keystore or its passwords in the repository.
+val envStoreFile = System.getenv("WARKOP_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
+val envStorePassword = System.getenv("WARKOP_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+val envKeyAlias = System.getenv("WARKOP_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+val envKeyPassword = System.getenv("WARKOP_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+val hasEnvSigning = envStoreFile != null && envStorePassword != null &&
+    envKeyAlias != null && envKeyPassword != null
+val hasReleaseSigning = hasEnvSigning || keystorePropertiesFile.exists()
+
 android {
     namespace = "com.museai.container"
     compileSdk = 34
@@ -21,18 +32,25 @@ android {
         applicationId = "com.cerminsiji.warkopmuse"
         minSdk = 26
         targetSdk = 34
-        versionCode = 18
-        versionName = "1.5.0"
+        versionCode = 19
+        versionName = "1.5.1"
 
     }
 
     signingConfigs {
-        if (keystorePropertiesFile.exists()) {
+        if (hasReleaseSigning) {
             create("release") {
-                storeFile = rootProject.file(keystoreProperties.getProperty("storeFile"))
-                storePassword = keystoreProperties.getProperty("storePassword")
-                keyAlias = keystoreProperties.getProperty("keyAlias")
-                keyPassword = keystoreProperties.getProperty("keyPassword")
+                storeFile = if (hasEnvSigning) {
+                    rootProject.file(envStoreFile!!)
+                } else {
+                    rootProject.file(keystoreProperties.getProperty("storeFile"))
+                }
+                storePassword = envStorePassword
+                    ?: keystoreProperties.getProperty("storePassword")
+                keyAlias = envKeyAlias
+                    ?: keystoreProperties.getProperty("keyAlias")
+                keyPassword = envKeyPassword
+                    ?: keystoreProperties.getProperty("keyPassword")
                 enableV1Signing = true
                 enableV2Signing = true
             }
@@ -43,7 +61,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            if (keystorePropertiesFile.exists()) {
+            if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
             }
             proguardFiles(
