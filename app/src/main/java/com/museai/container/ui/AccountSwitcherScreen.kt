@@ -1111,7 +1111,7 @@ private fun WalletAccountCard(
                                 quota?.additionalLeftText?.takeIf { it.isNotBlank() }?.let { extra ->
                                     Text(
                                         text = extra,
-                                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.sp),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 9.sp),
                                         color = Color.White.copy(alpha = 0.85f),
                                         maxLines = 1
                                     )
@@ -1769,7 +1769,7 @@ private fun PopupMiniAction(
         )
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.sp),
+            style = MaterialTheme.typography.labelMedium.copy(fontSize = 9.sp),
             color = tint
         )
     }
@@ -1921,7 +1921,7 @@ private fun BottomNavIconItem(
             }
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.sp),
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 9.sp),
                 color = tint,
                 maxLines = 1
             )
