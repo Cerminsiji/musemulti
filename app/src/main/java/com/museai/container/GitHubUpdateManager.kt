@@ -35,7 +35,7 @@ sealed interface UpdateCheckResult {
 
 object GitHubUpdateManager {
     private const val REPO_OWNER = "Cerminsiji"
-    private const val REPO_NAME = "musemulti"
+    private const val REPO_NAME = "multimuse"
     private const val LATEST_RELEASE_API = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/latest"
 
     fun getInstalledVersionName(context: Context): String {
@@ -67,7 +67,9 @@ object GitHubUpdateManager {
             try {
                 val code = conn.responseCode
                 if (code == HttpURLConnection.HTTP_NOT_FOUND) {
-                    return@withContext UpdateCheckResult.UpToDate(currentVersion)
+                    return@withContext UpdateCheckResult.Error(
+                        "Repo update Cerminsiji/multimuse belum aktif"
+                    )
                 }
                 if (code !in 200..299) {
                     return@withContext UpdateCheckResult.Error("GitHub merespons HTTP $code")

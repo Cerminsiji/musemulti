@@ -44,68 +44,67 @@ import androidx.compose.ui.unit.sp
 import java.io.File
 
 /**
- * Warm Coral-Orange Editorial palette inspired by the user's visual reference:
- * Alabaster canvas (#F6F5F1), pure white rounded cards (#FFFFFF),
- * vibrant tangerine-orange hero & primary accent (#EC6619),
- * and deep obsidian bottom navigation bar (#111113).
+ * Warkop Muse palette: cream canvas, warm brown ink, deep-green primary
+ * actions, and a dark coffee navigation bar. Colors keep strong contrast
+ * for outdoor/Android 11 readability without heavy visual effects.
  */
 object MuseColors {
     // Warm, airy surfaces inspired by the commerce reference
-    val CanvasBg = Color(0xFFF6F5F1)
-    val SurfaceWhite = Color(0xFFFFFFFF)
-    val SurfaceSoft = Color(0xFFF0EFEA)
-    val SurfaceMuted = Color(0xFFE8E6DF)
+    val CanvasBg = Color(0xFFFFF6E8)
+    val SurfaceWhite = Color(0xFFFFFCF4)
+    val SurfaceSoft = Color(0xFFF4E8D2)
+    val SurfaceMuted = Color(0xFFE8D7B9)
 
     // Borders
-    val BorderSubtle = Color(0xFFE8E5DD)
-    val BorderStrong = Color(0xFFD7D3CA)
+    val BorderSubtle = Color(0xFFE4D0AF)
+    val BorderStrong = Color(0xFFC7A574)
 
     // Text hierarchy
-    val TextPrimary = Color(0xFF171717)
-    val TextSecondary = Color(0xFF5D5A54)
-    val TextMuted = Color(0xFF827F78)
+    val TextPrimary = Color(0xFF2B1D12)
+    val TextSecondary = Color(0xFF66503A)
+    val TextMuted = Color(0xFF8A7157)
 
-    // Warm orange product accent
-    val Accent = Color(0xFFEC6619)
-    val AccentSoft = Color(0xFFFFEEE4)
-    val AccentBorder = Color(0xFFF5C8AE)
-    val AccentText = Color(0xFFB9430D)
+    // Deep-green primary action, like a painted warkop sign
+    val Accent = Color(0xFF14532D)
+    val AccentSoft = Color(0xFFE2EFE0)
+    val AccentBorder = Color(0xFFA9C3A4)
+    val AccentText = Color(0xFF14532D)
     val InkOnAccent = Color(0xFFFFFFFF)
 
-    // Obsidian bottom navigation bar
-    val NavBarBg = Color(0xFF111113)
-    val NavIconActive = Color(0xFFFFFFFF)
-    val NavIconInactive = Color(0xFF92939A)
+    // Dark coffee bottom navigation bar
+    val NavBarBg = Color(0xFF2B1D12)
+    val NavIconActive = Color(0xFFFFF6E8)
+    val NavIconInactive = Color(0xFFD8C3A5)
 
     // Semantic status tokens
     val StatusLive = Color(0xFF189E68)
     val StatusLiveBg = Color(0xFFE6F7F0)
     val StatusLiveText = Color(0xFF0E6E47)
 
-    val StatusInfo = Color(0xFF2D7FF9)
-    val StatusInfoBg = Color(0xFFEAF2FF)
-    val StatusInfoText = Color(0xFF1657B8)
+    val StatusInfo = Color(0xFF7C4A1E)
+    val StatusInfoBg = Color(0xFFF7E8CF)
+    val StatusInfoText = Color(0xFF6B3F16)
 
     val StatusDanger = Color(0xFFE03E59)
     val StatusDangerBg = Color(0xFFFDECEF)
     val StatusDangerText = Color(0xFFA31B33)
 
     // Chart capsule accents
-    val BarViolet = Color(0xFF8B6CF6)
-    val BarBlue = Color(0xFF2D7FF9)
-    val BarOlive = Color(0xFF22B07D)
-    val BarOchre = Color(0xFFF2994A)
-    val BarOrange = Color(0xFF2D7FF9)
+    val BarViolet = Color(0xFF7C4A1E)
+    val BarBlue = Color(0xFF2F6B3A)
+    val BarOlive = Color(0xFF6B8E23)
+    val BarOchre = Color(0xFFD97706)
+    val BarOrange = Color(0xFFB45309)
 
     // Dark WebView workspace overlay tokens
-    val ObsidianBg = Color(0xFF0B0D0F)
-    val SurfaceGlass = Color(0xF0141619)
-    val SurfaceElevated = Color(0xFF1C1F24)
-    val SurfaceHigh = Color(0xFF242830)
-    val WorkspaceBorder = Color(0xFF313742)
-    val WorkspaceTextPrimary = Color(0xFFF5F6F8)
-    val WorkspaceTextSecondary = Color(0xFFA8B0BC)
-    val WorkspaceTextMuted = Color(0xFF7D8592)
+    val ObsidianBg = Color(0xFF20150D)
+    val SurfaceGlass = Color(0xF02B1D12)
+    val SurfaceElevated = Color(0xFF3A2818)
+    val SurfaceHigh = Color(0xFF4A3420)
+    val WorkspaceBorder = Color(0xFF6B5138)
+    val WorkspaceTextPrimary = Color(0xFFFFF6E8)
+    val WorkspaceTextSecondary = Color(0xFFE8D7B9)
+    val WorkspaceTextMuted = Color(0xFFC7A574)
 }
 
 private val MuseEditorialColorScheme = lightColorScheme(

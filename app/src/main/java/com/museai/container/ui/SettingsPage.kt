@@ -131,7 +131,7 @@ fun SettingsPage(
                                 )
                                 Text(
                                     text = updateStatusMessage
-                                        ?: "Terhubung ke GitHub Cerminsiji/musemulti",
+                                        ?: "Update: Cerminsiji/multimuse (belum aktif)",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (availableUpdate != null) MuseColors.AccentText else MuseColors.TextSecondary,
                                     maxLines = 2,
@@ -182,7 +182,7 @@ fun SettingsPage(
                             Surface(
                                 onClick = {
                                     val url = availableUpdate?.releasePageUrl
-                                        ?: "https://github.com/Cerminsiji/musemulti/releases"
+                                        ?: "https://github.com/Cerminsiji/multimuse/releases"
                                     runCatching {
                                         context.startActivity(
                                             Intent(Intent.ACTION_VIEW, Uri.parse(url))

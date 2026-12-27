@@ -115,12 +115,12 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private fun cardGradientColors(accentId: String): Pair<Color, Color> = when (AccentPreset.fromId(accentId)) {
-    AccentPreset.CYAN -> Color(0xFF1F74EA) to Color(0xFF5DC4F6)      // Ocean Sky-Cobalt (reference VISA card)
-    AccentPreset.ORANGE -> Color(0xFFD9501E) to Color(0xFFF69E4B)    // Warm Coral-Amber
-    AccentPreset.TEAL -> Color(0xFF117A58) to Color(0xFF3CC793)      // Emerald-Mint
-    AccentPreset.LAVENDER -> Color(0xFF543AD1) to Color(0xFF9C81F7)  // Deep Indigo-Violet
-    AccentPreset.PINK -> Color(0xFFC2306C) to Color(0xFFF27AA7)      // Ruby-Rose
-    AccentPreset.YELLOW -> Color(0xFF2B303B) to Color(0xFF555E70)    // Slate-Charcoal (reference back card)
+    AccentPreset.CYAN -> Color(0xFF14532D) to Color(0xFF4C956C)      // Deep green warkop sign
+    AccentPreset.ORANGE -> Color(0xFF7C3F16) to Color(0xFFD97706)    // Coffee and caramel
+    AccentPreset.TEAL -> Color(0xFF1B5E20) to Color(0xFF66BB6A)      // Banana-leaf green
+    AccentPreset.LAVENDER -> Color(0xFF5D4037) to Color(0xFFA1887F)  // Wood and clay
+    AccentPreset.PINK -> Color(0xFF8E3B2F) to Color(0xFFD97757)      // Brick and terracotta
+    AccentPreset.YELLOW -> Color(0xFF3E2723) to Color(0xFF8D6E63)    // Dark roast
 }
 
 @Composable
@@ -425,7 +425,7 @@ private fun AccountsPage(
                     ) {
                         Image(
                             painter = painterResource(id = R.drawable.ic_muse_mascots),
-                            contentDescription = "3 Maskot Muse Berjubah Perang",
+                            contentDescription = "Maskot Warkop Muse",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
                                 .height(44.dp)
@@ -447,10 +447,10 @@ private fun AccountsPage(
                                 overflow = TextOverflow.Ellipsis
                             )
                             val statusLine = when {
-                                telemetry.isProbing -> "Memeriksa muse.ai..."
-                                telemetry.museOnline == true -> "Online • ${telemetry.museLatencyMs ?: 0} ms"
-                                telemetry.museOnline == false -> "muse.ai Offline"
-                                else -> "${accounts.size} kartu akun"
+                                telemetry.isProbing -> "Ngopi bareng • memeriksa muse.ai..."
+                                telemetry.museOnline == true -> "Ngopi bareng • Online ${telemetry.museLatencyMs ?: 0} ms"
+                                telemetry.museOnline == false -> "Ngopi bareng • muse.ai offline"
+                                else -> "Ngopi bareng • ${accounts.size} kartu akun"
                             }
                             Text(
                                 text = statusLine,
@@ -1864,7 +1864,7 @@ private fun EditorialBottomNavBar(
 
             BottomNavIconItem(
                 icon = Icons.Rounded.Groups,
-                label = "Grup",
+                label = "Meja Grup",
                 selected = selectedTab == HomeTab.GROUP_ROOM,
                 onClick = { onTabSelected(HomeTab.GROUP_ROOM) }
             )
@@ -1890,8 +1890,10 @@ private fun BottomNavIconItem(
     val tint = if (selected) MuseColors.NavIconActive else MuseColors.NavIconInactive
     Box(
         modifier = Modifier
-            .size(48.dp)
-            .clip(CircleShape)
+            .width(58.dp)
+            .height(54.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(if (selected) Color.White.copy(alpha = 0.12f) else Color.Transparent)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -1917,14 +1919,12 @@ private fun BottomNavIconItem(
                     )
                 }
             }
-            if (selected) {
-                Box(
-                    modifier = Modifier
-                        .size(4.dp)
-                        .clip(CircleShape)
-                        .background(MuseColors.Accent)
-                )
-            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.sp),
+                color = tint,
+                maxLines = 1
+            )
         }
     }
 }
@@ -2223,16 +2223,16 @@ private fun EmptyAccountsCard(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = if (isFiltered) "Tidak ada kartu di filter ini" else "Belum ada akun Muse",
+                text = if (isFiltered) "Tidak ada kartu di meja ini" else "Meja masih kosong",
                 style = MaterialTheme.typography.titleMedium,
                 color = MuseColors.TextPrimary,
                 textAlign = TextAlign.Center
             )
             Text(
                 text = if (isFiltered) {
-                    "Pilih filter Semua atau tambah kartu akun baru."
+                    "Pilih filter Semua, atau tambah kartu akun baru untuk duduk di meja ini."
                 } else {
-                    "Tambahkan profil pertama untuk mulai login ke muse.ai."
+                    "Tambahkan profil pertama, lalu login ke muse.ai. Setiap akun tetap terpisah dan aman."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MuseColors.TextSecondary,

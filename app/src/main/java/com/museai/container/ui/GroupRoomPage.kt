@@ -353,7 +353,7 @@ internal fun GroupRoomPage(
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = "Muse Space",
+                    text = "Meja Grup Muse",
                     style = MaterialTheme.typography.headlineSmall.copy(fontSize = 23.sp),
                     color = MuseColors.TextPrimary
                 )
@@ -370,8 +370,8 @@ internal fun GroupRoomPage(
                     Text(
                         text = when {
                             !room.config.isConfigured -> "Ruang lokal belum siap"
-                            room.isConnected -> "Room #${room.config.normalizedRoom} • Live"
-                            else -> "Room #${room.config.normalizedRoom} • Lokal di perangkat"
+                            room.isConnected -> "Muse Space lokal • Room #${room.config.normalizedRoom} • Live"
+                            else -> "Muse Space lokal • Room #${room.config.normalizedRoom}"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (room.isConnected) MuseColors.StatusLiveText else MuseColors.TextSecondary,
@@ -392,7 +392,7 @@ internal fun GroupRoomPage(
                         Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Rounded.Refresh,
-                                contentDescription = "Muat ulang Space",
+                                contentDescription = "Muat ulang meja grup",
                                 tint = MuseColors.TextPrimary,
                                 modifier = Modifier.size(18.dp)
                             )
@@ -441,7 +441,7 @@ internal fun GroupRoomPage(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Text(
-                            text = "Muse Space lokal",
+                            text = "Meja grup lokal",
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold
@@ -528,7 +528,7 @@ internal fun GroupRoomPage(
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Text(
-                                    text = "Ruang privat #${room.config.normalizedRoom} siap",
+                                    text = "Meja grup #${room.config.normalizedRoom} siap",
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     color = MuseColors.TextPrimary
                                 )
