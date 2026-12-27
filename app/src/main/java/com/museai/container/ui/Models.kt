@@ -11,7 +11,21 @@ enum class AccountStatus(val label: String) {
 enum class AccountFilter(val label: String) {
     ALL("Semua"),
     ACTIVE("Aktif"),
-    NEW("Baru")
+    NEW("Baru"),
+    PINNED("Pin")
+}
+
+enum class AccountSort(val label: String) {
+    PINNED_FIRST("Pin dulu"),
+    RECENT("Terbaru dibuka"),
+    NAME("Nama A-Z"),
+    MOST_USED("Paling sering")
+}
+
+enum class ThemeMode(val label: String) {
+    SYSTEM("Sistem"),
+    LIGHT("Terang"),
+    DARK("Gelap")
 }
 
 enum class HomeTab(val label: String) {
@@ -89,7 +103,9 @@ data class MuseAccount(
     val sessionExpired: Boolean = false,
     val unreadCount: Int = 0,
     val pendingApprovalsCount: Int = 0,
-    val scheduledTasks: List<String> = emptyList()
+    val scheduledTasks: List<String> = emptyList(),
+    val isPinned: Boolean = false,
+    val sortOrder: Int = 0
 ) {
     val accentColor: Color
         get() = AccentPreset.fromId(accentId).color

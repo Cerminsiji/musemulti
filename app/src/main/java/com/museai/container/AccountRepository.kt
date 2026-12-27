@@ -67,6 +67,8 @@ class AccountRepository(context: Context) {
                             sessionExpired = obj.optBoolean("sessionExpired", false),
                             unreadCount = obj.optInt("unreadCount", 0),
                             pendingApprovalsCount = obj.optInt("pendingApprovalsCount", 0),
+                            isPinned = obj.optBoolean("isPinned", false),
+                            sortOrder = obj.optInt("sortOrder", 0),
                             scheduledTasks = obj.optJSONArray("scheduledTasks")?.let { arr ->
                                 buildList(arr.length()) {
                                     for (j in 0 until arr.length()) {
@@ -132,6 +134,8 @@ class AccountRepository(context: Context) {
                     put("sessionExpired", account.sessionExpired)
                     put("unreadCount", account.unreadCount)
                     put("pendingApprovalsCount", account.pendingApprovalsCount)
+                    put("isPinned", account.isPinned)
+                    put("sortOrder", account.sortOrder)
                     if (account.scheduledTasks.isNotEmpty()) {
                         put("scheduledTasks", JSONArray(account.scheduledTasks))
                     }
@@ -158,6 +162,73 @@ class AccountRepository(context: Context) {
             )
         }
         prefs.edit().putString(KEY_ACCOUNTS, array.toString()).apply()
+    }
+
+    /** Safe configuration export: no cookies, passwords, tokens, avatar files, or session data. */
+    fun exportConfigJson(accounts: List<MuseAccount>): JSONArray {
+        val array = JSONArray()
+        accounts.forEach { account ->
+            array.put(JSONObject().apply {
+                put("id", account.id)
+                put("label", account.label)
+                put("status", account.status.name)
+                put("accentId", account.accentId)
+                put("avatarIconId", account.avatarIconId)
+                put("targetUrl", account.targetUrl)
+                put("isPinned", account.isPinned)
+                put("sortOrder", account.sortOrder)
+            })
+        }
+        return array
+    }
+
+    fun importConfigJson(array: JSONArray, existing: List<MuseAccount>): List<MuseAccount> {
+        val byId = existing.associateBy { it.id }.toMutableMap()
+        val usedLabels = existing.map { it.label.lowercase(Locale.ROOT) }.toMutableSet()
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val rawId = obj.optString("id", "").trim()
+            val label = obj.optString("label", "").trim().take(60)
+            if (label.isBlank()) continue
+            val targetUrl = obj.optString("targetUrl", MuseAccount.MUSE_BASE_URL).trim()
+                .takeIf { it.startsWith("https://") } ?: MuseAccount.MUSE_BASE_URL
+            val status = AccountStatus.entries.firstOrNull {
+                it.name == obj.optString("status", AccountStatus.NEW.name)
+            } ?: AccountStatus.NEW
+            val current = byId[rawId]
+            if (current != null) {
+                byId[rawId] = current.copy(
+                    label = label,
+                    status = status,
+                    accentId = obj.optString("accentId", current.accentId),
+                    avatarIconId = obj.optString("avatarIconId", current.avatarIconId),
+                    targetUrl = targetUrl,
+                    isPinned = obj.optBoolean("isPinned", current.isPinned),
+                    sortOrder = obj.optInt("sortOrder", current.sortOrder)
+                )
+            } else {
+                val id = rawId.takeIf { it.matches(Regex("[A-Za-z0-9_-]{3,80}")) }
+                    ?: newProfileId()
+                if (byId.containsKey(id)) continue
+                var uniqueLabel = label
+                var suffix = 2
+                while (!usedLabels.add(uniqueLabel.lowercase(Locale.ROOT))) {
+                    uniqueLabel = "$label $suffix"
+                    suffix++
+                }
+                byId[id] = MuseAccount(
+                    id = id,
+                    label = uniqueLabel,
+                    status = status,
+                    accentId = obj.optString("accentId", AccentPreset.ORANGE.id),
+                    avatarIconId = obj.optString("avatarIconId", AvatarIconPreset.INITIALS.id),
+                    targetUrl = targetUrl,
+                    isPinned = obj.optBoolean("isPinned", false),
+                    sortOrder = obj.optInt("sortOrder", byId.size)
+                )
+            }
+        }
+        return byId.values.toList()
     }
 
     fun recordDailyOpen() {

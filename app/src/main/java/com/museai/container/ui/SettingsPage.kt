@@ -25,6 +25,13 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.MarkChatUnread
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -63,6 +70,20 @@ fun SettingsPage(
     onToggleCardSound: (Boolean) -> Unit,
     onToggleBackgroundMonitor: (Boolean) -> Unit,
     onCloseAllWarmTabs: () -> Unit,
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
+    onThemeModeChange: (ThemeMode) -> Unit = {},
+    autoUpdateEnabled: Boolean = true,
+    onToggleAutoUpdate: (Boolean) -> Unit = {},
+    maxWarmWebViews: Int = 3,
+    onMaxWarmWebViewsChange: (Int) -> Unit = {},
+    sleepDelaySeconds: Int = 45,
+    onSleepDelayChange: (Int) -> Unit = {},
+    onClearWebViewCache: () -> Unit = {},
+    onExportBackup: () -> Unit = {},
+    onImportBackup: () -> Unit = {},
+    onExportChat: () -> Unit = {},
+    diagnosticsText: String = "",
+    onCopyDiagnostics: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -140,6 +161,15 @@ fun SettingsPage(
                             }
                         }
 
+                        if (availableUpdate != null && availableUpdate.releaseNotes.isNotBlank()) {
+                            Text(
+                                text = availableUpdate.releaseNotes.take(600),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MuseColors.TextSecondary,
+                                maxLines = 6,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -332,6 +362,201 @@ fun SettingsPage(
                 }
             }
         }
+        item(key = "appearance_card", contentType = "appearance_card") {
+            Box(modifier = Modifier.padding(horizontal = 18.dp)) {
+                EditorialCard(
+                    shape = RoundedCornerShape(24.dp),
+                    containerColor = MuseColors.SurfaceWhite,
+                    borderColor = MuseColors.BorderSubtle
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Icon(Icons.Rounded.DarkMode, contentDescription = null, tint = MuseColors.Accent)
+                            Column {
+                                Text("Tampilan", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = MuseColors.TextPrimary)
+                                Text("Tema warkop terang/gelap", style = MaterialTheme.typography.bodySmall, color = MuseColors.TextSecondary)
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ThemeMode.entries.forEach { mode ->
+                                val selected = mode == themeMode
+                                Surface(
+                                    onClick = { onThemeModeChange(mode) },
+                                    shape = CircleShape,
+                                    color = if (selected) MuseColors.Accent else MuseColors.SurfaceSoft,
+                                    border = if (selected) null else BorderStroke(1.dp, MuseColors.BorderSubtle),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Box(modifier = Modifier.height(38.dp), contentAlignment = Alignment.Center) {
+                                        Text(mode.label, color = if (selected) Color.White else MuseColors.TextPrimary, style = MaterialTheme.typography.labelLarge)
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalDivider(color = MuseColors.BorderSubtle)
+                        SettingsToggleRow(
+                            icon = Icons.Rounded.SystemUpdate,
+                            title = "Cek Update Otomatis",
+                            subtitle = "Periksa GitHub Releases saat aplikasi dibuka",
+                            checked = autoUpdateEnabled,
+                            onCheckedChange = onToggleAutoUpdate
+                        )
+                    }
+                }
+            }
+        }
+
+        item(key = "ram_card", contentType = "ram_card") {
+            Box(modifier = Modifier.padding(horizontal = 18.dp)) {
+                EditorialCard(
+                    shape = RoundedCornerShape(24.dp),
+                    containerColor = MuseColors.SurfaceWhite,
+                    borderColor = MuseColors.BorderSubtle
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Icon(Icons.Rounded.Memory, contentDescription = null, tint = MuseColors.Accent)
+                            Column {
+                                Text("Hemat RAM", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = MuseColors.TextPrimary)
+                                Text("Batas WebView hangat dan tidur otomatis", style = MaterialTheme.typography.bodySmall, color = MuseColors.TextSecondary)
+                            }
+                        }
+                        Text("WebView hangat maksimal: $maxWarmWebViews", style = MaterialTheme.typography.labelLarge, color = MuseColors.TextPrimary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(1, 2, 3, 4).forEach { value ->
+                                val selected = value == maxWarmWebViews
+                                Surface(
+                                    onClick = { onMaxWarmWebViewsChange(value) },
+                                    shape = CircleShape,
+                                    color = if (selected) MuseColors.Accent else MuseColors.SurfaceSoft,
+                                    border = if (selected) null else BorderStroke(1.dp, MuseColors.BorderSubtle),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Box(modifier = Modifier.height(36.dp), contentAlignment = Alignment.Center) {
+                                        Text("$value", color = if (selected) Color.White else MuseColors.TextPrimary, style = MaterialTheme.typography.labelLarge)
+                                    }
+                                }
+                            }
+                        }
+                        Text("Tidur otomatis setelah: ${sleepDelaySeconds} detik", style = MaterialTheme.typography.labelLarge, color = MuseColors.TextPrimary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(15, 45, 120, 300).forEach { value ->
+                                val selected = value == sleepDelaySeconds
+                                Surface(
+                                    onClick = { onSleepDelayChange(value) },
+                                    shape = CircleShape,
+                                    color = if (selected) MuseColors.Accent else MuseColors.SurfaceSoft,
+                                    border = if (selected) null else BorderStroke(1.dp, MuseColors.BorderSubtle),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Box(modifier = Modifier.height(36.dp), contentAlignment = Alignment.Center) {
+                                        Text(if (value >= 60) "${value / 60}m" else "${value}d", color = if (selected) Color.White else MuseColors.TextPrimary, style = MaterialTheme.typography.labelLarge)
+                                    }
+                                }
+                            }
+                        }
+                        Surface(
+                            onClick = onClearWebViewCache,
+                            shape = CircleShape,
+                            color = MuseColors.SurfaceSoft,
+                            border = BorderStroke(1.dp, MuseColors.BorderSubtle),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.height(42.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.CleaningServices, contentDescription = null, tint = MuseColors.TextPrimary, modifier = Modifier.size(18.dp))
+                                Text("  Bersihkan Cache WebView", color = MuseColors.TextPrimary, style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                        Text("Cache dibersihkan tanpa menghapus cookie/login akun.", style = MaterialTheme.typography.bodySmall, color = MuseColors.TextSecondary)
+                    }
+                }
+            }
+        }
+
+        item(key = "backup_card", contentType = "backup_card") {
+            Box(modifier = Modifier.padding(horizontal = 18.dp)) {
+                EditorialCard(
+                    shape = RoundedCornerShape(24.dp),
+                    containerColor = MuseColors.SurfaceWhite,
+                    borderColor = MuseColors.BorderSubtle
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Icon(Icons.Rounded.Backup, contentDescription = null, tint = MuseColors.Accent)
+                            Column {
+                                Text("Backup Lokal", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = MuseColors.TextPrimary)
+                                Text("Konfigurasi akun + riwayat Meja Grup, tanpa password/cookie/token", style = MaterialTheme.typography.bodySmall, color = MuseColors.TextSecondary)
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Surface(onClick = onExportBackup, shape = CircleShape, color = MuseColors.Accent, modifier = Modifier.weight(1f)) {
+                                Row(modifier = Modifier.height(42.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Rounded.FileDownload, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                    Text("  Ekspor", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                            Surface(onClick = onImportBackup, shape = CircleShape, color = MuseColors.SurfaceSoft, border = BorderStroke(1.dp, MuseColors.BorderSubtle), modifier = Modifier.weight(1f)) {
+                                Row(modifier = Modifier.height(42.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Rounded.FileUpload, contentDescription = null, tint = MuseColors.TextPrimary, modifier = Modifier.size(18.dp))
+                                    Text("  Impor", color = MuseColors.TextPrimary, style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                        }
+                        Surface(onClick = onExportChat, shape = CircleShape, color = MuseColors.SurfaceSoft, border = BorderStroke(1.dp, MuseColors.BorderSubtle), modifier = Modifier.fillMaxWidth()) {
+                            Box(modifier = Modifier.height(40.dp), contentAlignment = Alignment.Center) {
+                                Text("Ekspor Chat Meja Grup (.txt)", color = MuseColors.TextPrimary, style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "about_card", contentType = "about_card") {
+            Box(modifier = Modifier.padding(horizontal = 18.dp)) {
+                EditorialCard(
+                    shape = RoundedCornerShape(24.dp),
+                    containerColor = MuseColors.SurfaceWhite,
+                    borderColor = MuseColors.BorderSubtle
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Icon(Icons.Rounded.Info, contentDescription = null, tint = MuseColors.Accent)
+                            Text("Tentang & Diagnostik", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = MuseColors.TextPrimary)
+                        }
+                        Text(
+                            text = diagnosticsText.ifBlank { "Warkop Muse v$installedVersion" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MuseColors.TextSecondary
+                        )
+                        Surface(onClick = onCopyDiagnostics, shape = CircleShape, color = MuseColors.SurfaceSoft, border = BorderStroke(1.dp, MuseColors.BorderSubtle), modifier = Modifier.fillMaxWidth()) {
+                            Row(modifier = Modifier.height(40.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = MuseColors.TextPrimary, modifier = Modifier.size(17.dp))
+                                Text("  Salin Laporan Diagnostik", color = MuseColors.TextPrimary, style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                        Text("Laporan tidak berisi password, cookie, token, atau isi chat.", style = MaterialTheme.typography.bodySmall, color = MuseColors.TextSecondary)
+                    }
+                }
+            }
+        }
+
     }
 }
 

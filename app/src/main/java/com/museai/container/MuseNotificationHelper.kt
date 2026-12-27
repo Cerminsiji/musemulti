@@ -14,6 +14,7 @@ import androidx.core.content.ContextCompat
 
 object MuseNotificationHelper {
     const val EXTRA_ACCOUNT_ID = "extra_account_id"
+    const val EXTRA_OPEN_GROUP = "extra_open_group"
     private const val CHANNEL_MESSAGES = "muse_incoming_messages"
     private const val CHANNEL_APPROVALS = "muse_approvals"
 
@@ -67,6 +68,42 @@ object MuseNotificationHelper {
         runCatching {
             NotificationManagerCompat.from(context)
                 .notify(("msg_$accountId").hashCode(), notification)
+        }
+    }
+
+    fun showGroupReply(
+        context: Context,
+        roomName: String,
+        accountLabel: String,
+        preview: String
+    ) {
+        if (!canPostNotifications(context)) return
+        ensureChannels(context)
+        val contentText = preview.trim().take(500)
+            .ifEmpty { "$accountLabel selesai membalas di $roomName" }
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_GROUP, true)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            3901,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
+            .setSmallIcon(R.drawable.ic_notif_muse)
+            .setContentTitle("$roomName • $accountLabel")
+            .setContentText(contentText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(contentText))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+        runCatching {
+            NotificationManagerCompat.from(context).notify(3901, notification)
         }
     }
 

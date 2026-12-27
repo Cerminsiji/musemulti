@@ -54,6 +54,9 @@ import androidx.compose.material.icons.rounded.NorthEast
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material.icons.rounded.QueryStats
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
@@ -82,6 +85,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -163,6 +167,21 @@ fun AccountSwitcherScreen(
     onStartUpdateDownload: () -> Unit = {},
     onToggleCardSound: (Boolean) -> Unit = {},
     onToggleBackgroundMonitor: (Boolean) -> Unit = {},
+    onTogglePinAccount: (MuseAccount) -> Unit = {},
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
+    onThemeModeChange: (ThemeMode) -> Unit = {},
+    autoUpdateEnabled: Boolean = true,
+    onToggleAutoUpdate: (Boolean) -> Unit = {},
+    maxWarmWebViews: Int = 3,
+    onMaxWarmWebViewsChange: (Int) -> Unit = {},
+    sleepDelaySeconds: Int = 45,
+    onSleepDelayChange: (Int) -> Unit = {},
+    onClearWebViewCache: () -> Unit = {},
+    onExportBackup: () -> Unit = {},
+    onImportBackup: () -> Unit = {},
+    onExportChat: () -> Unit = {},
+    diagnosticsText: String = "",
+    onCopyDiagnostics: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var inspectingAccountId by remember { mutableStateOf<String?>(null) }
@@ -199,7 +218,8 @@ fun AccountSwitcherScreen(
                         onInspectAccount = { inspectingAccountId = it.id },
                         onOpenAccount = onOpenAccount,
                         onAddAccountClick = onAddAccountClick,
-                        onEditAvatar = { avatarEditingAccountId = it.id }
+                        onEditAvatar = { avatarEditingAccountId = it.id },
+                        onTogglePinAccount = onTogglePinAccount
                     )
 
                     HomeTab.MONITOR -> MonitorPage(
@@ -231,7 +251,21 @@ fun AccountSwitcherScreen(
                         onOpenUpdateDialog = onOpenUpdateDialog,
                         onToggleCardSound = onToggleCardSound,
                         onToggleBackgroundMonitor = onToggleBackgroundMonitor,
-                        onCloseAllWarmTabs = onCloseAllWarmTabs
+                        onCloseAllWarmTabs = onCloseAllWarmTabs,
+                        themeMode = themeMode,
+                        onThemeModeChange = onThemeModeChange,
+                        autoUpdateEnabled = autoUpdateEnabled,
+                        onToggleAutoUpdate = onToggleAutoUpdate,
+                        maxWarmWebViews = maxWarmWebViews,
+                        onMaxWarmWebViewsChange = onMaxWarmWebViewsChange,
+                        sleepDelaySeconds = sleepDelaySeconds,
+                        onSleepDelayChange = onSleepDelayChange,
+                        onClearWebViewCache = onClearWebViewCache,
+                        onExportBackup = onExportBackup,
+                        onImportBackup = onImportBackup,
+                        onExportChat = onExportChat,
+                        diagnosticsText = diagnosticsText,
+                        onCopyDiagnostics = onCopyDiagnostics
                     )
                 }
             }
@@ -274,7 +308,8 @@ fun AccountSwitcherScreen(
             onDelete = {
                 inspectingAccountId = null
                 deletingAccount = target
-            }
+            },
+            onTogglePin = { onTogglePinAccount(target) }
         )
     }
 
@@ -357,15 +392,38 @@ private fun AccountsPage(
     onInspectAccount: (MuseAccount) -> Unit,
     onOpenAccount: (MuseAccount) -> Unit,
     onAddAccountClick: () -> Unit,
-    onEditAvatar: (MuseAccount) -> Unit
+    onEditAvatar: (MuseAccount) -> Unit,
+    onTogglePinAccount: (MuseAccount) -> Unit
 ) {
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var accountSortName by rememberSaveable { mutableStateOf(AccountSort.PINNED_FIRST.name) }
+    val accountSort = AccountSort.entries.firstOrNull { it.name == accountSortName }
+        ?: AccountSort.PINNED_FIRST
     val activeCount = remember(accounts) { accounts.count { it.status == AccountStatus.ACTIVE } }
     val newCount = remember(accounts) { accounts.count { it.status == AccountStatus.NEW } }
-    val filteredAccounts = remember(accounts, selectedFilter) {
-        when (selectedFilter) {
+    val filteredAccounts = remember(accounts, selectedFilter, searchQuery, accountSort) {
+        val query = searchQuery.trim().lowercase(Locale.ROOT)
+        val base = when (selectedFilter) {
             AccountFilter.ALL -> accounts
             AccountFilter.ACTIVE -> accounts.filter { it.status == AccountStatus.ACTIVE }
             AccountFilter.NEW -> accounts.filter { it.status == AccountStatus.NEW }
+            AccountFilter.PINNED -> accounts.filter { it.isPinned }
+        }.filter { account ->
+            query.isBlank() ||
+                account.label.lowercase(Locale.ROOT).contains(query) ||
+                account.detectedName?.lowercase(Locale.ROOT)?.contains(query) == true ||
+                account.vmName?.lowercase(Locale.ROOT)?.contains(query) == true
+        }
+        when (accountSort) {
+            AccountSort.PINNED_FIRST -> base.sortedWith(
+                compareByDescending<MuseAccount> { it.isPinned }
+                    .thenBy { it.sortOrder }
+                    .thenByDescending { it.lastOpenedEpochMs }
+                    .thenBy { it.label.lowercase(Locale.ROOT) }
+            )
+            AccountSort.RECENT -> base.sortedByDescending { it.lastOpenedEpochMs }
+            AccountSort.NAME -> base.sortedBy { it.label.lowercase(Locale.ROOT) }
+            AccountSort.MOST_USED -> base.sortedByDescending { it.openCount }
         }
     }
 
@@ -549,6 +607,7 @@ private fun AccountsPage(
                         AccountFilter.ALL -> accounts.size
                         AccountFilter.ACTIVE -> activeCount
                         AccountFilter.NEW -> newCount
+                        AccountFilter.PINNED -> accounts.count { it.isPinned }
                     }
                     Surface(
                         onClick = { onFilterSelected(filter) },
@@ -573,11 +632,66 @@ private fun AccountsPage(
             }
         }
 
+        item(key = "account_search_sort", contentType = "search_sort") {
+            Column(
+                modifier = Modifier.padding(horizontal = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it.take(80) },
+                    singleLine = true,
+                    placeholder = { Text("Cari nama akun...") },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.Search, contentDescription = null, tint = MuseColors.TextMuted)
+                    },
+                    trailingIcon = {
+                        if (searchQuery.isNotBlank()) {
+                            TextButton(onClick = { searchQuery = "" }) { Text("Bersihkan") }
+                        }
+                    },
+                    shape = RoundedCornerShape(18.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MuseColors.SurfaceWhite,
+                        unfocusedContainerColor = MuseColors.SurfaceWhite,
+                        focusedBorderColor = MuseColors.AccentBorder,
+                        unfocusedBorderColor = MuseColors.BorderSubtle,
+                        focusedTextColor = MuseColors.TextPrimary,
+                        unfocusedTextColor = MuseColors.TextPrimary
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.Sort, contentDescription = null, tint = MuseColors.TextMuted, modifier = Modifier.size(16.dp))
+                    AccountSort.entries.forEach { sort ->
+                        val selected = sort == accountSort
+                        Surface(
+                            onClick = { accountSortName = sort.name },
+                            shape = CircleShape,
+                            color = if (selected) MuseColors.Accent else MuseColors.SurfaceWhite,
+                            border = if (selected) null else BorderStroke(1.dp, MuseColors.BorderSubtle)
+                        ) {
+                            Text(
+                                text = sort.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (selected) Color.White else MuseColors.TextSecondary,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         if (filteredAccounts.isEmpty()) {
             item(key = "empty_state", contentType = "empty_state") {
                 Box(modifier = Modifier.padding(horizontal = 20.dp)) {
                     EmptyAccountsCard(
-                        isFiltered = selectedFilter != AccountFilter.ALL,
+                        isFiltered = selectedFilter != AccountFilter.ALL || searchQuery.isNotBlank(),
                         onAddClick = onAddAccountClick
                     )
                 }
@@ -1434,6 +1548,15 @@ private fun CompactMiniAccountTile(
                     }
                 }
 
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (account.isPinned) {
+                        Icon(
+                            imageVector = Icons.Rounded.PushPin,
+                            contentDescription = "Akun dipin",
+                            tint = MuseColors.Accent,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
                 Surface(
                     onClick = onEnterClick,
                     shape = CircleShape,
@@ -1488,7 +1611,8 @@ private fun AccountTokenPopupDialog(
     onEditAvatar: () -> Unit,
     onRename: () -> Unit,
     onReset: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onTogglePin: () -> Unit = {}
 ) {
     val quota = account.usageQuota
 
@@ -1660,6 +1784,12 @@ private fun AccountTokenPopupDialog(
                         label = "Reset",
                         tint = MuseColors.AccentText,
                         onClick = onReset
+                    )
+                    PopupMiniAction(
+                        icon = Icons.Rounded.PushPin,
+                        label = if (account.isPinned) "Lepas Pin" else "Pin",
+                        tint = MuseColors.AccentText,
+                        onClick = onTogglePin
                     )
                     PopupMiniAction(
                         icon = Icons.Rounded.DeleteOutline,

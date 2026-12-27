@@ -184,6 +184,93 @@ internal class LocalSpaceStore(context: Context) {
         }
     }
 
+    fun exportBackupJson(config: SpaceConfig): JSONObject = synchronized(lock) {
+        JSONObject().apply {
+            put("displayName", config.displayName)
+            put("roomDisplayName", config.safeRoomDisplayName)
+            val array = JSONArray()
+            readMessages(config.normalizedRoom).forEach { message ->
+                array.put(JSONObject().apply {
+                    put("id", message.id)
+                    put("sender", message.sender)
+                    put("role", message.role)
+                    put("text", message.text)
+                    put("mentions", JSONArray(message.mentions))
+                    put("createdAt", message.createdAt)
+                })
+            }
+            put("messages", array)
+        }
+    }
+
+    fun exportChatText(config: SpaceConfig): String = synchronized(lock) {
+        buildString {
+            appendLine(config.safeRoomDisplayName)
+            appendLine("Ekspor chat lokal Warkop Muse")
+            appendLine()
+            readMessages(config.normalizedRoom).forEach { message ->
+                appendLine("${message.sender}: ${message.text}")
+            }
+        }
+    }
+
+    suspend fun importBackupJson(config: SpaceConfig, backup: JSONObject): Result<Int> {
+        return runCatching {
+            synchronized(lock) {
+                val importedName = sanitizeRoomDisplayName(
+                    backup.optString("roomDisplayName", config.safeRoomDisplayName)
+                )
+                val saved = saveConfig(
+                    config.copy(
+                        displayName = backup.optString("displayName", config.displayName)
+                            .trim().ifEmpty { config.displayName },
+                        roomDisplayName = importedName
+                    )
+                )
+                val existing = readMessages(saved.normalizedRoom)
+                val seen = existing.map {
+                    listOf(it.sender, it.role, it.text, it.createdAt.toString()).joinToString("|")
+                }.toMutableSet()
+                var nextId = (existing.maxOfOrNull { it.id } ?: 0L) + 1L
+                val merged = existing.toMutableList()
+                val array = backup.optJSONArray("messages") ?: JSONArray()
+                var added = 0
+                for (i in 0 until array.length()) {
+                    val item = array.optJSONObject(i) ?: continue
+                    val text = item.optString("text", "").take(100_000)
+                    if (text.isBlank()) continue
+                    val sender = item.optString("sender", "Muse").trim().take(80).ifEmpty { "Muse" }
+                    val role = if (item.optString("role", "agent") == "agent") "agent" else "user"
+                    val createdAt = item.optLong("createdAt", 0L)
+                    val key = listOf(sender, role, text, createdAt.toString()).joinToString("|")
+                    if (!seen.add(key)) continue
+                    val mentionsArray = item.optJSONArray("mentions")
+                    val mentions = buildList {
+                        if (mentionsArray != null) {
+                            for (j in 0 until mentionsArray.length()) {
+                                val mention = mentionsArray.optString(j, "").trim().take(80)
+                                if (mention.isNotEmpty()) add(mention)
+                            }
+                        }
+                    }
+                    merged.add(
+                        SpaceMessage(
+                            id = nextId++,
+                            sender = sender,
+                            role = role,
+                            text = text,
+                            mentions = mentions,
+                            createdAt = createdAt
+                        )
+                    )
+                    added++
+                }
+                writeMessages(saved.normalizedRoom, merged.takeLast(MAX_MESSAGES))
+                added
+            }
+        }
+    }
+
     suspend fun clearRoom(config: SpaceConfig): Result<Unit> {
         return runCatching {
             synchronized(lock) {

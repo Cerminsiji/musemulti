@@ -64,7 +64,7 @@ fun WebViewWorkspaceScreen(
     activeAccount: MuseAccount,
     allAccounts: List<MuseAccount>,
     renderEpoch: Int,
-    webViewFactory: (Context, MuseAccount, (Int) -> Unit) -> WebView,
+    webViewFactory: (Context, MuseAccount, (Int) -> Unit, (String) -> Unit) -> WebView,
     onBackToAccounts: () -> Unit,
     onOpenGroupRoom: () -> Unit,
     onSwitchAccount: (MuseAccount) -> Unit,
@@ -76,12 +76,14 @@ fun WebViewWorkspaceScreen(
     var loadProgress by remember(activeAccount.id) { mutableIntStateOf(0) }
     var showBlankOverlay by remember(activeAccount.id) { mutableStateOf(false) }
     var currentWebView by remember(activeAccount.id) { mutableStateOf<WebView?>(null) }
+    var pageError by remember(activeAccount.id) { mutableStateOf<String?>(null) }
 
     // Blank watchdog: if a switched-to WebView is still on about:blank after
     // a grace period, reload its saved URL once and say so on screen instead
     // of leaving a silent empty page. A live page is never reloaded.
     LaunchedEffect(activeAccount.id, renderEpoch) {
         showBlankOverlay = false
+        pageError = null
         delay(1_200L)
         val webView = currentWebView
         if (webView != null && (webView.url.isNullOrBlank() || webView.url == "about:blank")) {
@@ -344,7 +346,7 @@ fun WebViewWorkspaceScreen(
 
             // Reload button
             IconButton(
-                onClick = { currentWebView?.reload() },
+                onClick = { pageError = null; currentWebView?.reload() },
                 modifier = Modifier.size(40.dp)
             ) {
                 Icon(
@@ -463,9 +465,20 @@ fun WebViewWorkspaceScreen(
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
-                        webViewFactory(ctx, activeAccount) { newProgress ->
-                            loadProgress = newProgress
-                        }.apply {
+                        webViewFactory(
+                            ctx,
+                            activeAccount,
+                            { newProgress ->
+                                loadProgress = newProgress
+                                if (newProgress >= 100) {
+                                    showBlankOverlay = false
+                                }
+                            },
+                            { error ->
+                                pageError = error
+                                showBlankOverlay = false
+                            }
+                        ).apply {
                             if (url.isNullOrBlank() || url == "about:blank") {
                                 loadUrl(com.museai.container.MuseWebViewManager.resolveInitialUrl(ctx, activeAccount))
                             }
@@ -494,7 +507,70 @@ fun WebViewWorkspaceScreen(
                 )
             }
 
-            if (showBlankOverlay || loadProgress in 1..99) {
+            if (pageError != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MuseColors.ObsidianBg.copy(alpha = 0.94f))
+                        .padding(28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = "Halaman gagal dimuat",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MuseColors.WorkspaceTextPrimary
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = pageError.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MuseColors.WorkspaceTextSecondary
+                    )
+                    Spacer(modifier = Modifier.height(18.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Surface(
+                            onClick = {
+                                pageError = null
+                                loadProgress = 1
+                                currentWebView?.let { webView ->
+                                    if (webView.url.isNullOrBlank() || webView.url == "about:blank") {
+                                        webView.loadUrl(
+                                            com.museai.container.MuseWebViewManager.resolveInitialUrl(webView.context, activeAccount)
+                                        )
+                                    } else {
+                                        webView.reload()
+                                    }
+                                }
+                            },
+                            shape = CircleShape,
+                            color = MuseColors.Accent
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(17.dp))
+                                Text("Coba Lagi", color = androidx.compose.ui.graphics.Color.White, style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                        Surface(
+                            onClick = { latestOnBackToAccounts() },
+                            shape = CircleShape,
+                            color = MuseColors.SurfaceElevated,
+                            border = BorderStroke(1.dp, MuseColors.WorkspaceBorder)
+                        ) {
+                            Text(
+                                "Beranda",
+                                color = MuseColors.WorkspaceTextPrimary,
+                                style = MaterialTheme.typography.labelLarge,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp)
+                            )
+                        }
+                    }
+                }
+            } else if (showBlankOverlay || loadProgress in 1..99) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()

@@ -169,6 +169,23 @@ internal class GroupRoom(
 
     fun resetRoomName(): Result<String> = renameRoom(DEFAULT_ROOM_DISPLAY_NAME)
 
+    fun exportBackupJson(): org.json.JSONObject = spaceClient.exportBackupJson(config)
+
+    fun exportChatText(): String = spaceClient.exportChatText(config)
+
+    fun importBackupJson(backup: org.json.JSONObject, onResult: (Result<Int>) -> Unit) {
+        scope.launch {
+            val result = spaceClient.importBackupJson(config, backup)
+            result.onSuccess {
+                config = spaceClient.loadConfig()
+                messages = emptyList()
+                lastMessageId = 0L
+                refreshNow()
+            }
+            onResult(result)
+        }
+    }
+
     fun startPolling() {
         if (!config.isConfigured) return
         if (pollingJob?.isActive == true) return

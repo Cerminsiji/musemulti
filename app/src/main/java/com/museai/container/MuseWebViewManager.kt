@@ -18,6 +18,8 @@ import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.MimeTypeMap
+import android.webkit.PermissionRequest
+import android.webkit.WebResourceError
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
@@ -50,6 +52,14 @@ class MuseWebViewManager {
     private val incomingMessageCallbacks = mutableMapOf<String, (String) -> Unit>()
     private val approvalsCallbacks = mutableMapOf<String, (Int) -> Unit>()
     private val scheduledTasksCallbacks = mutableMapOf<String, (List<String>) -> Unit>()
+    private val pageErrorCallbacks = mutableMapOf<String, (String) -> Unit>()
+    private val permissionCallbacks = mutableMapOf<String, (PermissionRequest) -> Unit>()
+
+    var maxWarmWebViews: Int = DEFAULT_MAX_WARM_WEBVIEWS
+        set(value) {
+            field = value.coerceIn(1, 4)
+            trimWarmWebViews()
+        }
 
     fun setAccountEventCallbacks(
         accountId: String,
@@ -112,12 +122,16 @@ class MuseWebViewManager {
             filePathCallback: ValueCallback<Array<Uri>>,
             fileChooserParams: WebChromeClient.FileChooserParams
         ) -> Boolean,
+        onPageError: (String) -> Unit = {},
+        onPermissionRequest: (PermissionRequest) -> Unit = { it.deny() },
         forBackground: Boolean = false
     ): WebView {
         progressCallbacks[account.id] = onProgressChanged
         usageCallbacks[account.id] = onUsageCaptured
         syncFailedCallbacks[account.id] = onUsageSyncFailed
         rendererGoneCallbacks[account.id] = onRendererGone
+        pageErrorCallbacks[account.id] = onPageError
+        permissionCallbacks[account.id] = onPermissionRequest
 
         cachedWebViews[account.id]?.let { existing ->
             if (!forBackground) {
@@ -210,8 +224,14 @@ class MuseWebViewManager {
                     if (scheme == "https" || scheme == "http") {
                         return false
                     }
-                    runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                    if (scheme in setOf("tel", "mailto", "sms", "geo", "market")) {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                        }.onFailure {
+                            Toast.makeText(context, "Tidak ada aplikasi untuk membuka tautan ini", Toast.LENGTH_SHORT).show()
+                        }
+                    } else {
+                        Toast.makeText(context, "Tautan skema $scheme diblokir demi keamanan", Toast.LENGTH_SHORT).show()
                     }
                     return true
                 }
@@ -221,6 +241,19 @@ class MuseWebViewManager {
                     if (view != null && url?.contains("muse.ai", ignoreCase = true) == true) {
                         saveLastMuseUrl(context, account.id, url)
                         view.evaluateJavascript(USAGE_OBSERVER_JS, null)
+                    }
+                }
+
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    error: WebResourceError?
+                ) {
+                    super.onReceivedError(view, request, error)
+                    if (request?.isForMainFrame == true) {
+                        val detail = error?.description?.toString()?.takeIf { it.isNotBlank() }
+                            ?: "Halaman gagal dimuat"
+                        pageErrorCallbacks[account.id]?.invoke(detail)
                     }
                 }
 
@@ -241,6 +274,20 @@ class MuseWebViewManager {
 
                 override fun onCloseWindow(window: WebView?) {
                     returnToMuseChat(context, account.id, account.targetUrl, showToast = true)
+                }
+
+                override fun onPermissionRequest(request: PermissionRequest?) {
+                    if (request == null) return
+                    val host = request.origin?.host?.lowercase().orEmpty()
+                    if (host == "muse.ai" || host.endsWith(".muse.ai")) {
+                        permissionCallbacks[account.id]?.invoke(request)
+                    } else {
+                        request.deny()
+                    }
+                }
+
+                override fun onPermissionRequestCanceled(request: PermissionRequest?) {
+                    super.onPermissionRequestCanceled(request)
                 }
 
                 override fun onShowFileChooser(
@@ -677,7 +724,7 @@ class MuseWebViewManager {
     }
 
     private fun evictOldestWarmIfNeeded(exceptId: String) {
-        while (cachedWebViews.size >= MAX_WARM_WEBVIEWS) {
+        while (cachedWebViews.size >= maxWarmWebViews) {
             val victim = cachedWebViews.keys.firstOrNull { it != exceptId } ?: break
             destroyWebView(victim, clearCache = false)
         }
@@ -699,6 +746,8 @@ class MuseWebViewManager {
         usageCallbacks.remove(profileId)
         syncFailedCallbacks.remove(profileId)
         rendererGoneCallbacks.remove(profileId)
+        pageErrorCallbacks.remove(profileId)
+        permissionCallbacks.remove(profileId)
         val webView = cachedWebViews.remove(profileId) ?: return
         (webView.parent as? ViewGroup)?.removeView(webView)
         webView.stopLoading()
@@ -729,6 +778,44 @@ class MuseWebViewManager {
             cookieManager.flush()
             WebStorage.getInstance().deleteAllData()
         }
+    }
+
+    fun trimWarmWebViews(exceptId: String? = null) {
+        while (cachedWebViews.size > maxWarmWebViews) {
+            val victim = cachedWebViews.keys.firstOrNull { it != exceptId } ?: break
+            destroyWebView(victim, clearCache = false)
+        }
+    }
+
+    fun clearAllWebViewCache(context: Context): Long {
+        var freed = 0L
+        cachedWebViews.values.forEach { webView ->
+            runCatching { webView.clearCache(true) }
+        }
+        fun deleteTree(file: File): Long {
+            if (!file.exists()) return 0L
+            if (file.isDirectory) {
+                return file.listFiles()?.sumOf { deleteTree(it) } ?: 0L
+            }
+            val size = file.length()
+            return if (file.delete()) size else 0L
+        }
+        // Cache only: cookies/profile storage and login sessions are preserved.
+        freed += deleteTree(File(context.cacheDir, "WebView"))
+        freed += deleteTree(File(context.codeCacheDir, "WebView"))
+        return freed
+    }
+
+    fun reloadAccount(accountId: String): Boolean {
+        val webView = cachedWebViews[accountId] ?: return false
+        webView.post {
+            if (webView.url.isNullOrBlank() || webView.url == "about:blank") {
+                webView.loadUrl("https://muse.ai")
+            } else {
+                webView.reload()
+            }
+        }
+        return true
     }
 
     fun destroyAll() {
@@ -906,7 +993,7 @@ class MuseWebViewManager {
 
     companion object {
         // Active account + up to two dispatching accounts; the rest sleep.
-        private const val MAX_WARM_WEBVIEWS = 3
+        private const val DEFAULT_MAX_WARM_WEBVIEWS = 3
         private const val PREFS_LAST_URLS = "muse_last_urls"
 
         private fun isTransientMuseAuthOrCallbackUrl(url: String): Boolean {

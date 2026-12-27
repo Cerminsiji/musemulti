@@ -24,9 +24,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.Typography
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,45 +54,70 @@ import java.io.File
  * for outdoor/Android 11 readability without heavy visual effects.
  */
 object MuseColors {
+    var darkMode by mutableStateOf(false)
+        internal set
+
     // Warm, airy surfaces inspired by the commerce reference
     val CanvasBg = Color(0xFFFFF6E8)
+        get() = if (darkMode) Color(0xFF17100B) else field
     val SurfaceWhite = Color(0xFFFFFCF4)
+        get() = if (darkMode) Color(0xFF24180F) else field
     val SurfaceSoft = Color(0xFFF4E8D2)
+        get() = if (darkMode) Color(0xFF322214) else field
     val SurfaceMuted = Color(0xFFE8D7B9)
+        get() = if (darkMode) Color(0xFF43301D) else field
 
     // Borders
     val BorderSubtle = Color(0xFFE4D0AF)
+        get() = if (darkMode) Color(0xFF4A3520) else field
     val BorderStrong = Color(0xFFC7A574)
+        get() = if (darkMode) Color(0xFF7A5A36) else field
 
     // Text hierarchy
     val TextPrimary = Color(0xFF2B1D12)
+        get() = if (darkMode) Color(0xFFFFF1DC) else field
     val TextSecondary = Color(0xFF66503A)
+        get() = if (darkMode) Color(0xFFE2C9A8) else field
     val TextMuted = Color(0xFF8A7157)
+        get() = if (darkMode) Color(0xFFB99A76) else field
 
     // Deep-green primary action, like a painted warkop sign
     val Accent = Color(0xFF14532D)
+        get() = if (darkMode) Color(0xFF2F7D4F) else field
     val AccentSoft = Color(0xFFE2EFE0)
+        get() = if (darkMode) Color(0xFF173D28) else field
     val AccentBorder = Color(0xFFA9C3A4)
+        get() = if (darkMode) Color(0xFF3E7A55) else field
     val AccentText = Color(0xFF14532D)
+        get() = if (darkMode) Color(0xFF9ED8AE) else field
     val InkOnAccent = Color(0xFFFFFFFF)
 
     // Dark coffee bottom navigation bar
     val NavBarBg = Color(0xFF2B1D12)
+        get() = if (darkMode) Color(0xFF120B07) else field
     val NavIconActive = Color(0xFFFFF6E8)
+        get() = if (darkMode) Color(0xFFFFF1DC) else field
     val NavIconInactive = Color(0xFFD8C3A5)
+        get() = if (darkMode) Color(0xFFC7A574) else field
 
     // Semantic status tokens
     val StatusLive = Color(0xFF189E68)
     val StatusLiveBg = Color(0xFFE6F7F0)
+        get() = if (darkMode) Color(0xFF123524) else field
     val StatusLiveText = Color(0xFF0E6E47)
+        get() = if (darkMode) Color(0xFF8FE3B7) else field
 
     val StatusInfo = Color(0xFF7C4A1E)
     val StatusInfoBg = Color(0xFFF7E8CF)
+        get() = if (darkMode) Color(0xFF3D2A12) else field
     val StatusInfoText = Color(0xFF6B3F16)
+        get() = if (darkMode) Color(0xFFF0C987) else field
 
     val StatusDanger = Color(0xFFE03E59)
     val StatusDangerBg = Color(0xFFFDECEF)
+        get() = if (darkMode) Color(0xFF421923) else field
     val StatusDangerText = Color(0xFFA31B33)
+        get() = if (darkMode) Color(0xFFFFA8B8) else field
 
     // Chart capsule accents
     val BarViolet = Color(0xFF7C4A1E)
@@ -106,6 +136,24 @@ object MuseColors {
     val WorkspaceTextSecondary = Color(0xFFE8D7B9)
     val WorkspaceTextMuted = Color(0xFFC7A574)
 }
+
+private val MuseDarkColorScheme = darkColorScheme(
+    primary = Color(0xFF2F7D4F),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFF173D28),
+    onPrimaryContainer = Color(0xFF9ED8AE),
+    secondary = Color(0xFF189E68),
+    onSecondary = Color.White,
+    background = Color(0xFF17100B),
+    onBackground = Color(0xFFFFF1DC),
+    surface = Color(0xFF24180F),
+    onSurface = Color(0xFFFFF1DC),
+    surfaceVariant = Color(0xFF322214),
+    onSurfaceVariant = Color(0xFFE2C9A8),
+    outline = Color(0xFF4A3520),
+    error = Color(0xFFE03E59),
+    onError = Color.White
+)
 
 private val MuseEditorialColorScheme = lightColorScheme(
     primary = MuseColors.Accent,
@@ -185,10 +233,17 @@ val MuseTypography = Typography(
 
 @Composable
 fun MuseVaultTheme(
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
     content: @Composable () -> Unit
 ) {
+    val dark = when (themeMode) {
+        ThemeMode.SYSTEM -> isSystemInDarkTheme()
+        ThemeMode.LIGHT -> false
+        ThemeMode.DARK -> true
+    }
+    MuseColors.darkMode = dark
     MaterialTheme(
-        colorScheme = MuseEditorialColorScheme,
+        colorScheme = if (dark) MuseDarkColorScheme else MuseEditorialColorScheme,
         typography = MuseTypography,
         content = content
     )

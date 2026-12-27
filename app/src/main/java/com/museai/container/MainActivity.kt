@@ -2,6 +2,9 @@ package com.museai.container
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -9,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.Display
+import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.widget.FrameLayout
@@ -62,7 +66,9 @@ import com.museai.container.ui.HomeTab
 import com.museai.container.ui.HomeTelemetry
 import com.museai.container.ui.MuseAccount
 import com.museai.container.ui.MuseUsageQuota
+import com.museai.container.ui.MuseColors
 import com.museai.container.ui.MuseVaultTheme
+import com.museai.container.ui.ThemeMode
 import com.museai.container.ui.WarkopCoffeeLoading
 import com.museai.container.ui.WebViewWorkspaceScreen
 import kotlinx.coroutines.Dispatchers
@@ -70,9 +76,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.File
 
-private const val ACCOUNT_SLEEP_GRACE_MS = 45_000L
 
 class MainActivity : ComponentActivity() {
     private lateinit var accountRepository: AccountRepository
@@ -106,6 +112,48 @@ class MainActivity : ComponentActivity() {
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { _ -> }
+
+    private var pendingWebPermissionRequest: PermissionRequest? = null
+    private val webPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val request = pendingWebPermissionRequest
+        pendingWebPermissionRequest = null
+        if (request == null) return@registerForActivityResult
+        val allowed = request.resources.filter { resource ->
+            when (resource) {
+                PermissionRequest.RESOURCE_VIDEO_CAPTURE ->
+                    grants[Manifest.permission.CAMERA] == true
+                PermissionRequest.RESOURCE_AUDIO_CAPTURE ->
+                    grants[Manifest.permission.RECORD_AUDIO] == true
+                else -> false
+            }
+        }.toTypedArray()
+        if (allowed.isEmpty()) {
+            request.deny()
+            Toast.makeText(this, "Izin kamera/mikrofon ditolak", Toast.LENGTH_SHORT).show()
+        } else {
+            request.grant(allowed)
+        }
+    }
+
+    private val exportBackupLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) writeTextToUri(uri, buildBackupJson(), "Backup Warkop Muse tersimpan")
+    }
+
+    private val exportChatLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) writeTextToUri(uri, groupRoom.exportChatText(), "Chat Meja Grup tersimpan")
+    }
+
+    private val importBackupLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) importBackup(uri)
+    }
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -147,6 +195,11 @@ class MainActivity : ComponentActivity() {
     private var downloadedApkFile by mutableStateOf<File?>(null)
     private var cardSoundEnabled by mutableStateOf(true)
     private var backgroundMonitorEnabled by mutableStateOf(true)
+    private var themeMode by mutableStateOf(ThemeMode.SYSTEM)
+    private var autoUpdateEnabled by mutableStateOf(true)
+    private var maxWarmWebViews by mutableIntStateOf(3)
+    private var sleepDelaySeconds by mutableIntStateOf(45)
+    private var isAppForeground = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
@@ -179,6 +232,17 @@ class MainActivity : ComponentActivity() {
                 if (member.account.id in groupRoom.callMemberIds) {
                     voiceCallManager.speak(replyText)
                 }
+                val viewingGroup = isAppForeground &&
+                    activeAccountId == null &&
+                    selectedHomeTab == HomeTab.GROUP_ROOM
+                if (!viewingGroup) {
+                    MuseNotificationHelper.showGroupReply(
+                        context = this,
+                        roomName = groupRoom.config.safeRoomDisplayName,
+                        accountLabel = member.account.label,
+                        preview = replyText
+                    )
+                }
             },
             onCallEnded = { voiceCallManager.stop() }
         )
@@ -188,11 +252,21 @@ class MainActivity : ComponentActivity() {
         val appPrefs = getSharedPreferences("muse_app_prefs", MODE_PRIVATE)
         cardSoundEnabled = appPrefs.getBoolean("card_sound_enabled", true)
         backgroundMonitorEnabled = appPrefs.getBoolean("bg_monitor_enabled", true)
+        themeMode = ThemeMode.entries.firstOrNull {
+            it.name == appPrefs.getString("theme_mode", ThemeMode.SYSTEM.name)
+        } ?: ThemeMode.SYSTEM
+        autoUpdateEnabled = appPrefs.getBoolean("auto_update_enabled", true)
+        maxWarmWebViews = appPrefs.getInt("max_warm_webviews", 3).coerceIn(1, 4)
+        sleepDelaySeconds = appPrefs.getInt("sleep_delay_seconds", 45)
+            .takeIf { it in setOf(15, 45, 120, 300) } ?: 45
+        webViewManager.maxWarmWebViews = maxWarmWebViews
         CardSoundEffects.enabled = cardSoundEnabled
         MuseNotificationHelper.ensureChannels(this)
         requestNotificationPermissionIfNeeded()
         handleNotificationIntent(intent)
-        checkForAppUpdate(manual = false)
+        if (autoUpdateEnabled) {
+            checkForAppUpdate(manual = false)
+        }
 
         if (!webViewManager.isMultiProfileSupported) {
             Toast.makeText(
@@ -203,7 +277,7 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            MuseVaultTheme {
+            MuseVaultTheme(themeMode = themeMode) {
                 var showWarkopSplash by mutableStateOf(true)
                 LaunchedEffect(Unit) {
                     delay(950L)
@@ -357,7 +431,50 @@ class MainActivity : ComponentActivity() {
                             } else {
                                 webViewManager.resumeAllWarmWebViews()
                             }
-                        }
+                        },
+                        onTogglePinAccount = { target ->
+                            updateAccountField(target.id) { it.copy(isPinned = !it.isPinned) }
+                        },
+                        themeMode = themeMode,
+                        onThemeModeChange = { mode ->
+                            themeMode = mode
+                            getSharedPreferences("muse_app_prefs", MODE_PRIVATE)
+                                .edit().putString("theme_mode", mode.name).apply()
+                            configureSystemBars(isHome = activeAccountId == null, homeTab = selectedHomeTab)
+                        },
+                        autoUpdateEnabled = autoUpdateEnabled,
+                        onToggleAutoUpdate = { enabled ->
+                            autoUpdateEnabled = enabled
+                            getSharedPreferences("muse_app_prefs", MODE_PRIVATE)
+                                .edit().putBoolean("auto_update_enabled", enabled).apply()
+                            if (enabled) checkForAppUpdate(manual = false)
+                        },
+                        maxWarmWebViews = maxWarmWebViews,
+                        onMaxWarmWebViewsChange = { value ->
+                            maxWarmWebViews = value.coerceIn(1, 4)
+                            webViewManager.maxWarmWebViews = maxWarmWebViews
+                            warmAccountIds = webViewManager.warmAccountIds
+                            getSharedPreferences("muse_app_prefs", MODE_PRIVATE)
+                                .edit().putInt("max_warm_webviews", maxWarmWebViews).apply()
+                        },
+                        sleepDelaySeconds = sleepDelaySeconds,
+                        onSleepDelayChange = { value ->
+                            sleepDelaySeconds = value
+                            getSharedPreferences("muse_app_prefs", MODE_PRIVATE)
+                                .edit().putInt("sleep_delay_seconds", value).apply()
+                        },
+                        onClearWebViewCache = { clearWebViewCache() },
+                        onExportBackup = {
+                            exportBackupLauncher.launch("warkop-muse-backup.json")
+                        },
+                        onImportBackup = {
+                            importBackupLauncher.launch(arrayOf("application/json", "text/plain"))
+                        },
+                        onExportChat = {
+                            exportChatLauncher.launch("meja-grup-warkop-muse.txt")
+                        },
+                        diagnosticsText = buildDiagnosticsText(),
+                        onCopyDiagnostics = { copyDiagnostics() }
                     )
 
                     if (showAddSheet) {
@@ -375,7 +492,7 @@ class MainActivity : ComponentActivity() {
                         activeAccount = activeAccount,
                         allAccounts = accounts,
                         renderEpoch = webViewRenderEpoch,
-                        webViewFactory = { context, account, onProgressChanged ->
+                        webViewFactory = { context, account, onProgressChanged, onPageError ->
                             webViewManager.setAccountEventCallbacks(
                                 accountId = account.id,
                                 onIdentityDetected = { name ->
@@ -424,7 +541,9 @@ class MainActivity : ComponentActivity() {
                                         webViewRenderEpoch++
                                     }
                                 },
-                                onShowFileChooser = ::launchFileChooser
+                                onShowFileChooser = ::launchFileChooser,
+                                onPageError = onPageError,
+                                onPermissionRequest = ::handleWebPermissionRequest
                             ).also {
                                 warmAccountIds = webViewManager.warmAccountIds
                             }
@@ -498,6 +617,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        isAppForeground = true
         val currentId = activeAccountId
         webViewManager.resumeAllWarmWebViews()
         if (groupRoom.activeDispatchAccountIds.isNotEmpty()) {
@@ -511,13 +631,16 @@ class MainActivity : ComponentActivity() {
             webViewManager.resumeActiveWebView(currentId)
         } else {
             refreshTelemetry(probeNetwork = false, checkCookies = true)
-            if (SystemClock.elapsedRealtime() - lastUpdateCheckElapsedMs >= 30L * 60L * 1000L) {
+            if (autoUpdateEnabled &&
+                SystemClock.elapsedRealtime() - lastUpdateCheckElapsedMs >= 30L * 60L * 1000L
+            ) {
                 checkForAppUpdate(manual = false)
             }
         }
     }
 
     override fun onPause() {
+        isAppForeground = false
         flushActiveSessionDuration()
         webViewManager.flushAllCookies()
         // Keep active Muse Space dispatch WebViews running across brief minimizes
@@ -538,7 +661,7 @@ class MainActivity : ComponentActivity() {
     private fun scheduleAccountSleep(accountId: String) {
         cancelAccountSleep(accountId)
         sleepJobs[accountId] = lifecycleScope.launch {
-            delay(ACCOUNT_SLEEP_GRACE_MS)
+            delay(sleepDelaySeconds.coerceIn(5, 600) * 1000L)
             sleepJobs.remove(accountId)
             val stillNeeded = activeAccountId == accountId ||
                 accountId in groupRoom.activeDispatchAccountIds ||
@@ -605,6 +728,7 @@ class MainActivity : ComponentActivity() {
                 warmAccountIds = webViewManager.warmAccountIds
             },
             onShowFileChooser = ::launchFileChooser,
+            onPermissionRequest = ::handleWebPermissionRequest,
             forBackground = activeAccountId != account.id
         )
         warmAccountIds = webViewManager.warmAccountIds
@@ -680,11 +804,12 @@ class MainActivity : ComponentActivity() {
     @Suppress("DEPRECATION")
     private fun configureSystemBars(isHome: Boolean, homeTab: HomeTab = HomeTab.ACCOUNTS) {
         if (isHome) {
-            window.statusBarColor = 0xFFF4F6FA.toInt()
-            window.navigationBarColor = 0xFFFFFFFF.toInt()
+            val dark = MuseColors.darkMode
+            window.statusBarColor = if (dark) 0xFF17100B.toInt() else 0xFFFFF6E8.toInt()
+            window.navigationBarColor = if (dark) 0xFF120B07.toInt() else 0xFF2B1D12.toInt()
             WindowCompat.getInsetsController(window, window.decorView).apply {
-                isAppearanceLightStatusBars = true
-                isAppearanceLightNavigationBars = true
+                isAppearanceLightStatusBars = !dark
+                isAppearanceLightNavigationBars = false
             }
         } else {
             val obsidian = 0xFF0B0D0F.toInt()
@@ -924,9 +1049,199 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleNotificationIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(MuseNotificationHelper.EXTRA_OPEN_GROUP, false) == true) {
+            activeAccountId = null
+            selectedHomeTab = HomeTab.GROUP_ROOM
+            return
+        }
         val targetAccountId = intent?.getStringExtra(MuseNotificationHelper.EXTRA_ACCOUNT_ID) ?: return
         val target = accounts.firstOrNull { it.id == targetAccountId } ?: return
         openAccount(target)
+    }
+
+    private fun handleWebPermissionRequest(request: PermissionRequest) {
+        val needed = mutableListOf<String>()
+        if (PermissionRequest.RESOURCE_VIDEO_CAPTURE in request.resources &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.CAMERA)
+        }
+        if (PermissionRequest.RESOURCE_AUDIO_CAPTURE in request.resources &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (needed.isEmpty()) {
+            val allowed = request.resources.filter {
+                it == PermissionRequest.RESOURCE_VIDEO_CAPTURE ||
+                    it == PermissionRequest.RESOURCE_AUDIO_CAPTURE
+            }.toTypedArray()
+            if (allowed.isEmpty()) request.deny() else request.grant(allowed)
+            return
+        }
+        pendingWebPermissionRequest?.deny()
+        pendingWebPermissionRequest = request
+        Toast.makeText(
+            this,
+            "muse.ai meminta izin kamera/mikrofon untuk fitur yang sedang dibuka",
+            Toast.LENGTH_LONG
+        ).show()
+        webPermissionLauncher.launch(needed.toTypedArray())
+    }
+
+    private fun buildBackupJson(): String {
+        return JSONObject().apply {
+            put("format", "warkop-muse-backup")
+            put("formatVersion", 1)
+            put("exportedAtEpochMs", System.currentTimeMillis())
+            put("appVersion", installedVersion)
+            put("accounts", accountRepository.exportConfigJson(accounts))
+            put("group", groupRoom.exportBackupJson())
+            put("settings", JSONObject().apply {
+                put("themeMode", themeMode.name)
+                put("autoUpdateEnabled", autoUpdateEnabled)
+                put("cardSoundEnabled", cardSoundEnabled)
+                put("backgroundMonitorEnabled", backgroundMonitorEnabled)
+                put("maxWarmWebViews", maxWarmWebViews)
+                put("sleepDelaySeconds", sleepDelaySeconds)
+            })
+        }.toString(2)
+    }
+
+    private fun writeTextToUri(uri: Uri, text: String, successMessage: String) {
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    contentResolver.openOutputStream(uri, "wt")?.bufferedWriter()?.use {
+                        it.write(text)
+                    } ?: error("File tujuan tidak bisa dibuka")
+                }
+            }
+            result.onSuccess {
+                Toast.makeText(this@MainActivity, successMessage, Toast.LENGTH_LONG).show()
+            }.onFailure {
+                Toast.makeText(this@MainActivity, "Gagal menyimpan file", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun importBackup(uri: Uri) {
+        lifecycleScope.launch {
+            val raw = withContext(Dispatchers.IO) {
+                runCatching {
+                    contentResolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
+                        val text = reader.readText()
+                        require(text.length <= 10_000_000) { "File backup terlalu besar" }
+                        text
+                    } ?: error("File backup tidak bisa dibuka")
+                }
+            }.getOrElse {
+                Toast.makeText(this@MainActivity, it.localizedMessage ?: "Gagal membaca backup", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            val root = runCatching { JSONObject(raw) }.getOrElse {
+                Toast.makeText(this@MainActivity, "Format backup tidak valid", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            if (root.optString("format") != "warkop-muse-backup") {
+                Toast.makeText(this@MainActivity, "File ini bukan backup Warkop Muse", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            root.optJSONArray("accounts")?.let { array ->
+                accounts = accountRepository.importConfigJson(array, accounts)
+                accountRepository.saveAccounts(accounts)
+            }
+            root.optJSONObject("settings")?.let { settings ->
+                themeMode = ThemeMode.entries.firstOrNull {
+                    it.name == settings.optString("themeMode", themeMode.name)
+                } ?: themeMode
+                autoUpdateEnabled = settings.optBoolean("autoUpdateEnabled", autoUpdateEnabled)
+                cardSoundEnabled = settings.optBoolean("cardSoundEnabled", cardSoundEnabled)
+                CardSoundEffects.enabled = cardSoundEnabled
+                backgroundMonitorEnabled = settings.optBoolean(
+                    "backgroundMonitorEnabled",
+                    backgroundMonitorEnabled
+                )
+                maxWarmWebViews = settings.optInt("maxWarmWebViews", maxWarmWebViews).coerceIn(1, 4)
+                webViewManager.maxWarmWebViews = maxWarmWebViews
+                sleepDelaySeconds = settings.optInt("sleepDelaySeconds", sleepDelaySeconds)
+                    .takeIf { it in setOf(15, 45, 120, 300) } ?: sleepDelaySeconds
+                getSharedPreferences("muse_app_prefs", MODE_PRIVATE).edit()
+                    .putString("theme_mode", themeMode.name)
+                    .putBoolean("auto_update_enabled", autoUpdateEnabled)
+                    .putBoolean("card_sound_enabled", cardSoundEnabled)
+                    .putBoolean("bg_monitor_enabled", backgroundMonitorEnabled)
+                    .putInt("max_warm_webviews", maxWarmWebViews)
+                    .putInt("sleep_delay_seconds", sleepDelaySeconds)
+                    .apply()
+            }
+            val group = root.optJSONObject("group")
+            if (group != null) {
+                groupRoom.importBackupJson(group) { result ->
+                    result.onSuccess { added ->
+                        refreshGroupRoom()
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Backup diimpor • $added pesan grup baru",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }.onFailure {
+                        Toast.makeText(this@MainActivity, "Konfigurasi diimpor, chat grup gagal diimpor", Toast.LENGTH_LONG).show()
+                    }
+                }
+            } else {
+                refreshGroupRoom()
+                Toast.makeText(this@MainActivity, "Backup konfigurasi diimpor", Toast.LENGTH_LONG).show()
+            }
+            warmAccountIds = webViewManager.warmAccountIds
+        }
+    }
+
+    private fun clearWebViewCache() {
+        lifecycleScope.launch {
+            val freed = withContext(Dispatchers.IO) {
+                webViewManager.clearAllWebViewCache(this@MainActivity)
+            }
+            refreshTelemetry(probeNetwork = false, checkCookies = false)
+            Toast.makeText(
+                this@MainActivity,
+                "Cache WebView dibersihkan (${formatBytesForDiagnostics(freed)}), login tetap tersimpan",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    private fun buildDiagnosticsText(): String {
+        val signer = GitHubUpdateManager.getSignerSha256(this)
+        return buildString {
+            appendLine("Warkop Muse v$installedVersion (${GitHubUpdateManager.getInstalledVersionCode(this@MainActivity)})")
+            appendLine("Package: $packageName")
+            appendLine("Signer SHA-256: ${signer.take(16)}…${signer.takeLast(8)}")
+            appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+            appendLine("WebView: ${telemetry.webViewVersion}")
+            appendLine("Multi-profile: ${if (webViewManager.isMultiProfileSupported) "didukung" else "tidak didukung"}")
+            appendLine("Akun: ${accounts.size} • WebView hangat: ${webViewManager.warmCount}/$maxWarmWebViews")
+            appendLine("Data profil: ${formatBytesForDiagnostics(telemetry.profileStorageBytes)}")
+            appendLine("Ruang bebas: ${"%.1f".format(telemetry.deviceFreeGb)} GB")
+            append("Update repo: Cerminsiji/musemulti • branch build-apk")
+        }
+    }
+
+    private fun copyDiagnostics() {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(
+            ClipData.newPlainText("Diagnostik Warkop Muse", buildDiagnosticsText())
+        )
+        Toast.makeText(this, "Laporan diagnostik disalin", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun formatBytesForDiagnostics(bytes: Long): String {
+        if (bytes < 1024L) return "$bytes B"
+        val kb = bytes / 1024.0
+        if (kb < 1024.0) return "${"%.1f".format(kb)} KB"
+        val mb = kb / 1024.0
+        if (mb < 1024.0) return "${"%.1f".format(mb)} MB"
+        return "${"%.1f".format(mb / 1024.0)} GB"
     }
 
     private fun requestNotificationPermissionIfNeeded() {
@@ -1016,6 +1331,8 @@ class MainActivity : ComponentActivity() {
         flushActiveSessionDuration()
         pendingFileCallback?.onReceiveValue(null)
         pendingFileCallback = null
+        pendingWebPermissionRequest?.deny()
+        pendingWebPermissionRequest = null
         webViewManager.destroyAll()
         super.onDestroy()
     }

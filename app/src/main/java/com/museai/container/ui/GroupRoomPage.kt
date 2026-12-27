@@ -56,6 +56,8 @@ import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -89,6 +91,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -139,6 +142,8 @@ internal fun GroupRoomPage(
     val haptic = LocalHapticFeedback.current
     var localError by remember { mutableStateOf<String?>(null) }
     var showRenameRoomDialog by remember { mutableStateOf(false) }
+    var showClearHistoryDialog by remember { mutableStateOf(false) }
+    var messageSearchQuery by rememberSaveable { mutableStateOf("") }
     var roomNameDraft by remember(room.config.safeRoomDisplayName) {
         mutableStateOf(room.config.safeRoomDisplayName)
     }
@@ -325,6 +330,18 @@ internal fun GroupRoomPage(
         }
     }
     val selectedMembers = room.resolvedSelectedMembers()
+    val visibleMessages = remember(room.messages, messageSearchQuery) {
+        val query = messageSearchQuery.trim().lowercase(Locale.ROOT)
+        if (query.isBlank()) {
+            room.messages
+        } else {
+            room.messages.filter { message ->
+                message.sender.lowercase(Locale.ROOT).contains(query) ||
+                    message.text.lowercase(Locale.ROOT).contains(query) ||
+                    message.mentions.any { it.lowercase(Locale.ROOT).contains(query) }
+            }
+        }
+    }
 
     DisposableEffect(room.config.normalizedRoom) {
         if (room.config.isConfigured) {
@@ -335,9 +352,9 @@ internal fun GroupRoomPage(
         }
     }
 
-    LaunchedEffect(room.messages.size) {
-        if (room.messages.isNotEmpty()) {
-            listState.animateScrollToItem(room.messages.lastIndex)
+    LaunchedEffect(visibleMessages.size, messageSearchQuery) {
+        if (visibleMessages.isNotEmpty() && messageSearchQuery.isBlank()) {
+            listState.animateScrollToItem(visibleMessages.lastIndex)
         }
     }
 
@@ -437,7 +454,7 @@ internal fun GroupRoomPage(
 
                 if (room.messages.isNotEmpty()) {
                     Surface(
-                        onClick = { room.clearHistory() },
+                        onClick = { showClearHistoryDialog = true },
                         shape = CircleShape,
                         color = MuseColors.SurfaceWhite,
                         border = BorderStroke(1.dp, MuseColors.BorderSubtle)
@@ -452,6 +469,50 @@ internal fun GroupRoomPage(
                         }
                     }
                 }
+            }
+        }
+
+        if (room.messages.isNotEmpty()) {
+            OutlinedTextField(
+                value = messageSearchQuery,
+                onValueChange = { messageSearchQuery = it.take(100) },
+                singleLine = true,
+                placeholder = { Text("Cari pesan atau pengirim...") },
+                leadingIcon = {
+                    Icon(Icons.Rounded.Search, contentDescription = null, tint = MuseColors.TextMuted)
+                },
+                trailingIcon = {
+                    if (messageSearchQuery.isNotBlank()) {
+                        Surface(onClick = { messageSearchQuery = "" }, shape = CircleShape, color = MuseColors.SurfaceSoft) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "Bersihkan pencarian",
+                                tint = MuseColors.TextSecondary,
+                                modifier = Modifier.padding(6.dp).size(16.dp)
+                            )
+                        }
+                    }
+                },
+                shape = RoundedCornerShape(18.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MuseColors.SurfaceWhite,
+                    unfocusedContainerColor = MuseColors.SurfaceWhite,
+                    focusedBorderColor = MuseColors.AccentBorder,
+                    unfocusedBorderColor = MuseColors.BorderSubtle,
+                    focusedTextColor = MuseColors.TextPrimary,
+                    unfocusedTextColor = MuseColors.TextPrimary
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 4.dp)
+            )
+            if (messageSearchQuery.isNotBlank()) {
+                Text(
+                    text = "${visibleMessages.size} pesan ditemukan",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MuseColors.TextSecondary,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp)
+                )
             }
         }
 
@@ -549,6 +610,20 @@ internal fun GroupRoomPage(
                             )
                         }
                     }
+                } else if (visibleMessages.isEmpty() && messageSearchQuery.isNotBlank()) {
+                    item(key = "search_empty") {
+                        EditorialCard(
+                            shape = RoundedCornerShape(22.dp),
+                            containerColor = MuseColors.SurfaceWhite,
+                            borderColor = MuseColors.BorderSubtle,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Pesan tidak ditemukan", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = MuseColors.TextPrimary)
+                                Text("Coba kata kunci lain atau bersihkan pencarian.", style = MaterialTheme.typography.bodySmall, color = MuseColors.TextSecondary)
+                            }
+                        }
+                    }
                 } else if (room.messages.isEmpty()) {
                     item(key = "empty_space") {
                         EditorialCard(
@@ -619,7 +694,7 @@ internal fun GroupRoomPage(
                         }
                     }
                 } else {
-                    items(room.messages, key = { it.id }) { msg ->
+                    items(visibleMessages, key = { it.id }) { msg ->
                         SwipeableReplyMessageItem(
                             message = msg,
                             members = room.members,
@@ -639,6 +714,13 @@ internal fun GroupRoomPage(
                             },
                             onResendMessage = { targetMsg ->
                                 room.resendMessageToAgents(targetMsg)
+                            },
+                            onCopyMessage = { targetMsg ->
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                clipboard.setPrimaryClip(
+                                    ClipData.newPlainText("Pesan ${room.config.safeRoomDisplayName}", targetMsg.text)
+                                )
+                                Toast.makeText(context, "Pesan disalin", Toast.LENGTH_SHORT).show()
                             }
                         )
                     }
@@ -1111,6 +1193,36 @@ internal fun GroupRoomPage(
         }
     }
 
+    if (showClearHistoryDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearHistoryDialog = false },
+            containerColor = MuseColors.SurfaceWhite,
+            shape = RoundedCornerShape(24.dp),
+            title = { Text("Bersihkan riwayat?", color = MuseColors.TextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Semua pesan lokal di ${room.config.safeRoomDisplayName} akan dihapus dari perangkat ini. Ekspor backup dulu bila masih diperlukan.",
+                    color = MuseColors.TextSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearHistoryDialog = false
+                        room.clearHistory()
+                    },
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = MuseColors.StatusDanger, contentColor = Color.White)
+                ) { Text("Bersihkan") }
+            },
+            dismissButton = {
+                Surface(onClick = { showClearHistoryDialog = false }, shape = CircleShape, color = MuseColors.SurfaceSoft) {
+                    Text("Batal", color = MuseColors.TextPrimary, modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp))
+                }
+            }
+        )
+    }
+
     if (showRenameRoomDialog) {
         AlertDialog(
             onDismissRequest = { showRenameRoomDialog = false },
@@ -1230,7 +1342,8 @@ private fun SwipeableReplyMessageItem(
     onSwipeReply: (SpaceMessage) -> Unit,
     onSwipeTagOnly: (SpaceMessage) -> Unit,
     onDeleteMessage: (SpaceMessage) -> Unit,
-    onResendMessage: (SpaceMessage) -> Unit
+    onResendMessage: (SpaceMessage) -> Unit,
+    onCopyMessage: (SpaceMessage) -> Unit
 ) {
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
@@ -1333,7 +1446,8 @@ private fun SwipeableReplyMessageItem(
                 members = members,
                 onReplyClick = { onSwipeReply(message) },
                 onDeleteClick = { onDeleteMessage(message) },
-                onResendClick = if (message.role != "agent") ({ onResendMessage(message) }) else null
+                onResendClick = if (message.role != "agent") ({ onResendMessage(message) }) else null,
+                onCopyClick = { onCopyMessage(message) }
             )
         }
     }
@@ -1345,7 +1459,8 @@ private fun SpaceMessageBubble(
     members: List<RoomMember>,
     onReplyClick: () -> Unit,
     onDeleteClick: () -> Unit,
-    onResendClick: (() -> Unit)? = null
+    onResendClick: (() -> Unit)? = null,
+    onCopyClick: () -> Unit = {}
 ) {
     var menuExpanded by remember(message.id) { mutableStateOf(false) }
     val isUser = message.role != "agent"
@@ -1423,6 +1538,10 @@ private fun SpaceMessageBubble(
                                         menuExpanded = false
                                         resend()
                                     }
+                                },
+                                onCopy = {
+                                    menuExpanded = false
+                                    onCopyClick()
                                 },
                                 onDelete = {
                                     menuExpanded = false
@@ -1523,6 +1642,10 @@ private fun SpaceMessageBubble(
                                         resend()
                                     }
                                 },
+                                onCopy = {
+                                    menuExpanded = false
+                                    onCopyClick()
+                                },
                                 onDelete = {
                                     menuExpanded = false
                                     onDeleteClick()
@@ -1549,6 +1672,7 @@ private fun MessageActionDropdown(
     onDismiss: () -> Unit,
     onReply: () -> Unit,
     onResend: (() -> Unit)? = null,
+    onCopy: () -> Unit = {},
     onDelete: () -> Unit
 ) {
     DropdownMenu(
@@ -1582,6 +1706,18 @@ private fun MessageActionDropdown(
                 onClick = onResend
             )
         }
+        DropdownMenuItem(
+            text = { Text("Salin pesan", color = MuseColors.TextPrimary) },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Rounded.ContentCopy,
+                    contentDescription = null,
+                    tint = MuseColors.Accent,
+                    modifier = Modifier.size(18.dp)
+                )
+            },
+            onClick = onCopy
+        )
         DropdownMenuItem(
             text = { Text("Hapus", color = MuseColors.StatusDanger) },
             leadingIcon = {
