@@ -34,10 +34,10 @@ class WarkopSmokeTest {
     @Test fun updateAssetNamesAcceptGitHubNormalization() {
         assertEquals(
             listOf(
-                "Warkop Muse 1.8.3 signed.APK",
-                "Warkop.Muse.1.8.3.signed.APK"
+                "Warkop Muse 1.8.4 signed.APK",
+                "Warkop.Muse.1.8.4.signed.APK"
             ),
-            GitHubUpdateManager.acceptedAssetNames("1.8.3")
+            GitHubUpdateManager.acceptedAssetNames("1.8.4")
         )
     }
 
@@ -46,10 +46,12 @@ class WarkopSmokeTest {
         assertTrue(RuangNgopiComposerLayout.MIN_HEIGHT_DP >= 56)
         assertEquals(2, RuangNgopiComposerLayout.MIN_LINES)
         assertEquals(4, RuangNgopiComposerLayout.MAX_LINES)
-        // Keyboard terbuka: insets bisa 0 di Android 11, fokus/tinggi menyusut memicu compact.
+        // Keyboard terbuka: insets bisa 0 di Android 11, tinggi menyusut memicu compact.
         assertTrue(RuangNgopiComposerLayout.isCompact(480, imeVisible = false, composerFocused = false))
-        assertTrue(RuangNgopiComposerLayout.isCompact(800, imeVisible = false, composerFocused = true))
         assertTrue(RuangNgopiComposerLayout.isCompact(800, imeVisible = true, composerFocused = false))
+        // Regresi 1.8.3: fokus saja (keyboard tertutup) tidak boleh compact,
+        // kalau tidak header hilang dan composer tertutup bottom navigation.
+        assertFalse(RuangNgopiComposerLayout.isCompact(800, imeVisible = false, composerFocused = true))
         assertFalse(RuangNgopiComposerLayout.isCompact(800, imeVisible = false, composerFocused = false))
     }
 
@@ -71,5 +73,25 @@ class WarkopSmokeTest {
         assertTrue(MuseSecurityPolicy.isDangerousFileName("update.apk"))
         assertTrue(MuseSecurityPolicy.isDangerousFileName("page.html"))
         assertFalse(MuseSecurityPolicy.isDangerousFileName("hasil.mp4"))
+    }
+
+    @Test fun composerPromptMatcherAcceptsMentionNormalization() {
+        val prompt = "[Ruang Ngopi] Kamu adalah Muse 1 (@muse-1). Anggota lain: Muse 2 (@muse-2), Muse 3 (@muse-3).\n" +
+            "Pesan untuk kamu:\n<<<PESAN_TERBARU\n@muse-1 @muse-2 @muse-3 @semua bisa ga kalian cari di youtube kompetitor channel kita.\nPESAN_TERBARU>>>\n" +
+            "Balas di grup Ruang Ngopi sebagai Muse 1 dengan penjelasan hasil yang substantif."
+        // Editor web mengubah mention jadi chip: @ hilang, urutan berubah,
+        // delimiter hilang, whitespace berubah.
+        val normalized = "Ruang Ngopi Kamu adalah Muse 1 muse-1 Anggota lain Muse 3 muse-3 Muse 2 muse-2 " +
+            "Pesan untuk kamu PESAN_TERBARU muse-3 muse-2 muse-1 semua bisa ga kalian cari di youtube kompetitor channel kita PESAN_TERBARU " +
+            "Balas di grup Ruang Ngopi sebagai Muse 1 dengan penjelasan hasil yang substantif"
+        assertTrue(ComposerPromptMatcher.matches(normalized, prompt))
+        assertTrue(ComposerPromptMatcher.matches(prompt, prompt))
+    }
+
+    @Test fun composerPromptMatcherRejectsForeignDraft() {
+        val prompt = "[Ruang Ngopi] Kamu adalah Muse 1 (@muse-1). Pesan untuk kamu: <<<PESAN_TERBARU\n@muse-1 @semua cari kompetitor youtube channel kita sekarang juga\nPESAN_TERBARU>>> Balas di grup Ruang Ngopi sebagai Muse 1."
+        assertFalse(ComposerPromptMatcher.matches("draft pribadi yang belum terkirim, jangan ditimpa", prompt))
+        assertFalse(ComposerPromptMatcher.matches("@semua halo", prompt))
+        assertFalse(ComposerPromptMatcher.matches("", prompt))
     }
 }

@@ -33,6 +33,56 @@ internal data class LocalAttachmentPayload(
     val base64Data: String
 )
 
+
+/**
+ * Verifikasi isi composer web terhadap prompt grup yang kita suntikkan.
+ *
+ * Editor muse.ai dapat menormalisasi teks yang disuntikkan: mention
+ * `@muse-1`/`@semua` berubah jadi chip (tanda @ hilang, urutan bisa
+ * berubah), delimiter `<<<`/`>>>` dan markdown hilang, whitespace dan
+ * tanda baca berubah. Perbandingan exact menolak prompt kita sendiri
+ * (regresi 1.8.3: "Isi composer tidak cocok dengan prompt grup").
+ *
+ * Matcher ini menerima normalisasi tersebut lewat kandungan token,
+ * tetapi tetap menolak draft asing: hampir semua token prompt harus ada
+ * di composer dan composer tidak boleh memuat banyak token asing.
+ */
+internal object ComposerPromptMatcher {
+    fun matches(actual: String, expected: String): Boolean {
+        if (actual.isBlank() || expected.isBlank()) return false
+        val actualTokens = tokens(actual)
+        val expectedTokens = tokens(expected)
+        if (actualTokens.isEmpty() || expectedTokens.isEmpty()) return false
+        if (actualTokens == expectedTokens) return true
+        // Prompt grup selalu panjang dan khas; teks pendek tidak pernah cocok.
+        if (expectedTokens.size < 12) return false
+        val remaining = actualTokens.groupingBy { it }.eachCount().toMutableMap()
+        var matched = 0
+        for (token in expectedTokens) {
+            val count = remaining[token] ?: 0
+            if (count > 0) {
+                remaining[token] = count - 1
+                matched++
+            }
+        }
+        val coverage = matched.toDouble() / expectedTokens.size
+        val foreign = remaining.values.sum()
+        val foreignRatio = foreign.toDouble() / actualTokens.size
+        return coverage >= 0.92 && foreignRatio <= 0.12
+    }
+
+    private fun tokens(raw: String): List<String> =
+        java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFKC)
+            .replace(Regex("[\u200B-\u200D\uFEFF]"), "")
+            .lowercase()
+            // Mention chip: @muse-1 / @semua terbaca sebagai muse-1 / semua.
+            .replace(Regex("@(?=[a-z0-9])"), "")
+            .replace(Regex("[^a-z0-9]+"), " ")
+            .trim()
+            .split(' ')
+            .filter { it.isNotEmpty() }
+}
+
 internal class SpaceWebViewBridge(
     private val prepareAccountWebView: (MuseAccount) -> WebView?,
     /**
@@ -398,7 +448,7 @@ internal class SpaceWebViewBridge(
         }
         val existingText = before.optString("text", "")
         val composerAlreadyHasPrompt = existingText.isNotBlank() &&
-            normalizeForCompare(existingText) == normalizeForCompare(prompt)
+            ComposerPromptMatcher.matches(existingText, prompt)
         if (existingText.isNotBlank() && !composerAlreadyHasPrompt) {
             return SubmitResult(
                 SubmitOutcome.DRAFT_CONFLICT,
@@ -453,11 +503,11 @@ internal class SpaceWebViewBridge(
             // Prove the composer now holds our prompt before clicking send.
             val afterInject = evalJson(webView, COMPOSER_STATE_JS)
             val injectedText = afterInject?.optString("text", "").orEmpty()
-            if (normalizeForCompare(injectedText) != normalizeForCompare(prompt)) {
+            if (!ComposerPromptMatcher.matches(injectedText, prompt)) {
                 return SubmitResult(
                     SubmitOutcome.NOT_SUBMITTED,
                     attachmentsVerified = attachmentsVerified,
-                    failureMessage = "Isi composer tidak cocok dengan prompt grup; belum terkirim."
+                    failureMessage = "Prompt grup belum terbaca utuh di composer akun ini; belum terkirim. Pesan grup tetap tersimpan, coba kirim lagi."
                 )
             }
         }
@@ -544,7 +594,7 @@ internal class SpaceWebViewBridge(
                 sawComposerEmpty = true
                 if (newUserMessage || markerFound) return SubmitOutcome.VERIFIED_SENT
             } else if (composerFound &&
-                normalizeForCompare(composerText) == normalizeForCompare(prompt)
+                ComposerPromptMatcher.matches(composerText, prompt)
             ) {
                 if (newUserMessage || markerFound) {
                     // A copy already went through; clicking again would double.
@@ -560,9 +610,6 @@ internal class SpaceWebViewBridge(
             else -> SubmitOutcome.NOT_SUBMITTED
         }
     }
-
-    private fun normalizeForCompare(raw: String): String =
-        raw.replace(Regex("\\s+"), " ").trim()
 
     /** Returns null on verified success, or an honest failure message. */
     private suspend fun attachFilesToWebView(

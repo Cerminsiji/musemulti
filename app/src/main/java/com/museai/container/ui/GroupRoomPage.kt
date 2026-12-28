@@ -164,11 +164,15 @@ internal object RuangNgopiComposerLayout {
 
     /**
      * Keyboard terbuka di Android 11 tidak selalu dilaporkan WindowInsets.ime
-     * (adjustResize menyusutkan window, insets bisa 0). Fokus composer dan
-     * tinggi layar yang menyusut adalah sinyal cadangan yang andal.
+     * (adjustResize menyusutkan window, insets bisa 0), jadi tinggi window
+     * yang menyusut adalah sinyal cadangan. Fokus composer SENGAJA tidak
+     * dipakai: fokus bisa tetap aktif setelah keyboard ditutup, dan itu
+     * membuat header hilang serta composer tertutup bottom navigation.
+     * Sinyal ini sama dengan yang dipakai induk untuk menyembunyikan nav,
+     * sehingga composer dan nav tidak pernah bertabrakan.
      */
     fun isCompact(heightDp: Int, imeVisible: Boolean, composerFocused: Boolean): Boolean =
-        imeVisible || composerFocused || heightDp < COMPACT_HEIGHT_DP
+        imeVisible || heightDp < COMPACT_HEIGHT_DP
 
     /** Lebar kolom ketik pada layar sempit setelah padding dan tombol aksi. */
     fun textFieldWidthDp(screenWidthDp: Int): Int =
