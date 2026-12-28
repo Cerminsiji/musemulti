@@ -16,6 +16,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -223,7 +224,7 @@ fun AccountSwitcherScreen(
     }
 
     MonitorCanvasBackground(modifier = modifier) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             Crossfade(
                 targetState = selectedHomeTab,
                 animationSpec = tween(durationMillis = 150),
@@ -320,7 +321,10 @@ fun AccountSwitcherScreen(
 
             val totalUnread = remember(accounts) { accounts.sumOf { it.unreadCount } }
             val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-            if (!imeVisible) EditorialBottomNavBar(
+            // Android 11 + adjustResize: WindowInsets.ime bisa 0 walau
+            // keyboard terbuka; tinggi window yang menyusut jadi sinyalnya.
+            val keyboardLikelyOpen = imeVisible || maxHeight < 560.dp
+            if (!keyboardLikelyOpen) EditorialBottomNavBar(
                 roomDisplayName = roomDisplayName,
                 selectedTab = selectedHomeTab,
                 totalUnread = totalUnread,

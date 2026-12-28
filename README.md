@@ -8,7 +8,7 @@
 
 Aplikasi Android multi-akun untuk [muse.ai](https://muse.ai) dengan identitas visual warkop yang hangat: krem, cokelat kopi, karamel, dan hijau tua.
 
-[![Versi](https://img.shields.io/badge/versi-1.8.1-brown)](https://github.com/Cerminsiji/musemulti/tree/build-apk)
+[![Versi](https://img.shields.io/badge/versi-1.8.2-brown)](https://github.com/Cerminsiji/musemulti/tree/build-apk)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-green)](#cara-instal)
 [![Lisensi](https://img.shields.io/badge/lisensi-MIT-blue)](LICENSE)
 
@@ -20,10 +20,10 @@ Aplikasi Android multi-akun untuk [muse.ai](https://muse.ai) dengan identitas vi
 | | |
 |---|---|
 | Package | `com.cerminsiji.warkopmuse` |
-| Versi | `1.8.1` (`versionCode 25`) |
+| Versi | `1.8.2` (`versionCode 26`) |
 | Android minimum | 8.0 / API 26 |
 | Target SDK | 34 |
-| Nama file APK rilis | `Warkop Muse 1.8.1 signed.APK` (GitHub dapat menampilkannya sebagai `Warkop.Muse.1.8.1.signed.APK`) |
+| Nama file APK rilis | `Warkop Muse 1.8.2 signed.APK` (GitHub dapat menampilkannya sebagai `Warkop.Muse.1.8.2.signed.APK`) |
 
 ## Tentang
 
@@ -78,7 +78,7 @@ Fitur grupnya bernama **Ruang Ngopi**: beberapa grup lokal, masing-masing dengan
 
 ## Cara instal
 
-1. Unduh file APK dari [Releases](https://github.com/Cerminsiji/musemulti/releases). Nama file rilis mengikuti format `Warkop Muse <versi> signed.APK`, contohnya `Warkop Muse 1.8.1 signed.APK` (GitHub dapat menormalisasi spasi menjadi titik), disertai file `.sha256` pendamping. Selama Release bertanda tangan persisten pertama belum diterbitkan, halaman Releases bisa masih kosong dan belum ada APK yang bisa diunduh dari sana.
+1. Unduh file APK dari [Releases](https://github.com/Cerminsiji/musemulti/releases). Nama file rilis mengikuti format `Warkop Muse <versi> signed.APK`, contohnya `Warkop Muse 1.8.2 signed.APK` (GitHub dapat menormalisasi spasi menjadi titik), disertai file `.sha256` pendamping. Selama Release bertanda tangan persisten pertama belum diterbitkan, halaman Releases bisa masih kosong dan belum ada APK yang bisa diunduh dari sana.
 2. Buka file `.APK` tersebut di HP Android 8.0 atau lebih baru.
 3. Bila diminta, izinkan **“Pasang aplikasi tidak dikenal”** untuk aplikasi yang membuka file APK (mis. File Manager atau browser).
 4. Ketuk **Pasang**, lalu buka Warkop Muse dan tambahkan akun Muse pertamamu.
@@ -237,3 +237,8 @@ Issue dan pull request diterima di repo ini. Untuk perubahan besar, buka issue d
 Warkop Muse dikembangkan dari fork `Cerminsiji/musemulti` dengan basis upstream [peraja/muse-multi](https://github.com/peraja/muse-multi), dengan perubahan nama, package, UI/UX warkop, chat grup lokal tanpa Cloudflare, dan penguatan privasi.
 
 Lisensi MIT. Lihat [LICENSE](LICENSE).
+
+## Catatan versi 1.8.2
+
+- Composer Ruang Ngopi diperbaiki struktural: saat keyboard terbuka header/pemilih grup/status anggota/pencarian dan navigasi bawah disembunyikan berdasarkan fokus composer dan tinggi layar (deteksi `WindowInsets.ime` saja tidak andal di Android 11 dengan `adjustResize`), kolom ketik terlihat penuh minimum 56dp, chip `@semua`/mention tetap satu baris.
+- Tombol **Template tugas** dan **Status tugas** dipindah ke bagian atas layar Ruang Ngopi, tidak lagi di area composer.

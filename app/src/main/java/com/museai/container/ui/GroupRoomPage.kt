@@ -31,6 +31,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -118,6 +119,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -156,6 +158,15 @@ internal object RuangNgopiComposerLayout {
     const val MAX_HEIGHT_DP = 132
     const val MIN_LINES = 2
     const val MAX_LINES = 4
+    const val COMPACT_HEIGHT_DP = 560
+
+    /**
+     * Keyboard terbuka di Android 11 tidak selalu dilaporkan WindowInsets.ime
+     * (adjustResize menyusutkan window, insets bisa 0). Fokus composer dan
+     * tinggi layar yang menyusut adalah sinyal cadangan yang andal.
+     */
+    fun isCompact(heightDp: Int, imeVisible: Boolean, composerFocused: Boolean): Boolean =
+        imeVisible || composerFocused || heightDp < COMPACT_HEIGHT_DP
 
     /** Lebar kolom ketik pada layar sempit setelah padding dan tombol aksi. */
     fun textFieldWidthDp(screenWidthDp: Int): Int =
@@ -213,6 +224,7 @@ internal fun GroupRoomPage(
     var draftFieldValue by remember { mutableStateOf(TextFieldValue(room.draft)) }
     val listState = rememberLazyListState()
     val composerFocusRequester = remember { FocusRequester() }
+    var composerFocused by remember { mutableStateOf(false) }
     // 1.8.0 local UI hooks: template row + per-account task markers.
     // Real dispatch/call state always wins over these local markers.
     var showInstructionPresets by rememberSaveable { mutableStateOf(false) }
@@ -507,20 +519,26 @@ internal fun GroupRoomPage(
     }
 
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+    val compact = RuangNgopiComposerLayout.isCompact(
+        heightDp = maxHeight.value.toInt(),
+        imeVisible = imeVisible,
+        composerFocused = composerFocused
+    )
     Column(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
             // Bottom navigation disembunyikan saat keyboard terbuka, jadi
             // ruang 78dp untuknya tidak lagi menekan composer.
-            .padding(bottom = if (imeVisible) 0.dp else 78.dp)
+            .padding(bottom = if (compact) 0.dp else 78.dp)
     ) {
         // Header, pemilih grup, status anggota, dan pencarian disembunyikan
         // saat keyboard terbuka agar chat + composer mendapat ruang penuh.
         // Chip @semua/mention tetap ada di composer.
-        if (!imeVisible) {
+        if (!compact) {
         // Header
         Row(
             modifier = Modifier
@@ -856,6 +874,48 @@ internal fun GroupRoomPage(
             }
         }
 
+        // Template tugas + Status tugas di atas, jauh dari composer,
+        // agar tidak menekan kolom ketik saat keyboard terbuka.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                onClick = { showInstructionPresets = !showInstructionPresets },
+                shape = CircleShape,
+                color = if (showInstructionPresets) MuseColors.AccentSoft else MuseColors.SurfaceSoft,
+                border = BorderStroke(1.dp, if (showInstructionPresets) MuseColors.Accent else MuseColors.BorderSubtle)
+            ) {
+                Text(
+                    "Template tugas",
+                    color = MuseColors.TextPrimary,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                )
+            }
+            Surface(
+                onClick = { showTaskStatus = !showTaskStatus },
+                shape = CircleShape,
+                color = if (showTaskStatus) MuseColors.AccentSoft else MuseColors.SurfaceSoft,
+                border = BorderStroke(1.dp, if (showTaskStatus) MuseColors.Accent else MuseColors.BorderSubtle)
+            ) {
+                Text(
+                    "Status tugas" + if (room.activeDispatchAccountIds.isNotEmpty()) {
+                        " • ${room.activeDispatchAccountIds.size} jalan"
+                    } else {
+                        ""
+                    },
+                    color = MuseColors.TextPrimary,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                )
+            }
+        }
+
         } // akhir header ringkas saat keyboard terbuka
 
         // Main content: Setup card OR Live Space messages
@@ -1138,8 +1198,8 @@ internal fun GroupRoomPage(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = if (imeVisible) 6.dp else 10.dp),
-                verticalArrangement = Arrangement.spacedBy(if (imeVisible) 5.dp else 8.dp)
+                    .padding(horizontal = 12.dp, vertical = if (compact) 6.dp else 10.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 8.dp)
             ) {
                 // Swipe-to-reply active banner
                 val replyTarget = room.replyingTo
@@ -1334,67 +1394,15 @@ internal fun GroupRoomPage(
                     }
                 }
 
-                // 1.8.0 composer tools: instruction presets + task status.
-                // Disembunyikan saat keyboard terbuka; @semua tetap terlihat.
-                if (!imeVisible) Row(
+                // Indikator rekaman/call saja di composer; tombol Template
+                // tugas dan Status tugas sudah pindah ke bagian atas layar.
+                if (!compact && (isRecordingVoice || room.callMemberIds.isNotEmpty())) Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Surface(
-                        onClick = { showInstructionPresets = !showInstructionPresets },
-                        shape = CircleShape,
-                        color = if (!imeVisible && showInstructionPresets) {
-                            MuseColors.AccentSoft
-                        } else {
-                            MuseColors.SurfaceSoft
-                        },
-                        border = BorderStroke(
-                            1.dp,
-                            if (showInstructionPresets) {
-                                MuseColors.Accent
-                            } else {
-                                MuseColors.BorderSubtle
-                            }
-                        )
-                    ) {
-                        Text(
-                            "Template tugas",
-                            color = MuseColors.TextPrimary,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = FontWeight.Bold
-                            ),
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
-                        )
-                    }
-                    Surface(
-                        onClick = { showTaskStatus = !showTaskStatus },
-                        shape = CircleShape,
-                        color = if (showTaskStatus) {
-                            MuseColors.AccentSoft
-                        } else {
-                            MuseColors.SurfaceSoft
-                        },
-                        border = BorderStroke(
-                            1.dp,
-                            if (showTaskStatus) MuseColors.Accent else MuseColors.BorderSubtle
-                        )
-                    ) {
-                        Text(
-                            "Status tugas" + if (room.activeDispatchAccountIds.isNotEmpty()) {
-                                " • ${room.activeDispatchAccountIds.size} jalan"
-                            } else {
-                                ""
-                            },
-                            color = MuseColors.TextPrimary,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = FontWeight.Bold
-                            ),
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
-                        )
-                    }
                     if (isRecordingVoice) {
                         Surface(shape = CircleShape, color = MuseColors.StatusDanger) {
                             Row(
@@ -1449,7 +1457,7 @@ internal fun GroupRoomPage(
                     }
                 }
 
-                if (showInstructionPresets) {
+                if (!compact && showInstructionPresets) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
                             modifier = Modifier
@@ -1515,7 +1523,7 @@ internal fun GroupRoomPage(
                     }
                 }
 
-                if (!imeVisible && showTaskStatus && room.members.isNotEmpty()) {
+                if (!compact && showTaskStatus && room.members.isNotEmpty()) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = MuseColors.SurfaceSoft,
@@ -1666,7 +1674,7 @@ internal fun GroupRoomPage(
                 }
 
                 // Selected Muse account chips (clearly show selected account names)
-                if (selectedMembers.isNotEmpty() || draftHasMention("semua")) {
+                if (!compact && (selectedMembers.isNotEmpty() || draftHasMention("semua"))) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1721,7 +1729,7 @@ internal fun GroupRoomPage(
                 }
 
                 // Voice call: only the selected (tagged) accounts take part.
-                if (room.callMemberIds.isNotEmpty() || (!imeVisible && selectedMembers.isNotEmpty())) {
+                if (room.callMemberIds.isNotEmpty() || (!compact && selectedMembers.isNotEmpty())) {
                     val callActive = room.callMemberIds.isNotEmpty()
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -2058,6 +2066,7 @@ internal fun GroupRoomPage(
                                 max = RuangNgopiComposerLayout.MAX_HEIGHT_DP.dp
                             )
                             .focusRequester(composerFocusRequester)
+                            .onFocusChanged { composerFocused = it.isFocused }
                     )
 
                     Surface(
@@ -2123,6 +2132,7 @@ internal fun GroupRoomPage(
             }
         }
     }
+    } // BoxWithConstraints
 
     if (showGroupEditorDialog) {
         AlertDialog(

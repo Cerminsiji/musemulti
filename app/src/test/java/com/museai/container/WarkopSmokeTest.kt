@@ -33,10 +33,10 @@ class WarkopSmokeTest {
     @Test fun updateAssetNamesAcceptGitHubNormalization() {
         assertEquals(
             listOf(
-                "Warkop Muse 1.8.1 signed.APK",
-                "Warkop.Muse.1.8.1.signed.APK"
+                "Warkop Muse 1.8.2 signed.APK",
+                "Warkop.Muse.1.8.2.signed.APK"
             ),
-            GitHubUpdateManager.acceptedAssetNames("1.8.1")
+            GitHubUpdateManager.acceptedAssetNames("1.8.2")
         )
     }
 
@@ -45,6 +45,11 @@ class WarkopSmokeTest {
         assertTrue(RuangNgopiComposerLayout.MIN_HEIGHT_DP >= 56)
         assertEquals(2, RuangNgopiComposerLayout.MIN_LINES)
         assertEquals(4, RuangNgopiComposerLayout.MAX_LINES)
+        // Keyboard terbuka: insets bisa 0 di Android 11, fokus/tinggi menyusut memicu compact.
+        assertTrue(RuangNgopiComposerLayout.isCompact(480, imeVisible = false, composerFocused = false))
+        assertTrue(RuangNgopiComposerLayout.isCompact(800, imeVisible = false, composerFocused = true))
+        assertTrue(RuangNgopiComposerLayout.isCompact(800, imeVisible = true, composerFocused = false))
+        assertFalse(RuangNgopiComposerLayout.isCompact(800, imeVisible = false, composerFocused = false))
     }
 
     @Test fun dangerousDownloadNamesBlocked() {
