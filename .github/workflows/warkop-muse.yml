@@ -617,7 +617,7 @@ jobs:
           notes = [
               f"## Warkop Muse {version}",
               "",
-              "### Perubahan terpenting",
+              "### Change log",
               "",
               *[f"- {change}" for change in changes],
               "",
