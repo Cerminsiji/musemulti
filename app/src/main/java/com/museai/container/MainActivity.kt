@@ -241,7 +241,13 @@ class MainActivity : ComponentActivity() {
             isFocusableInTouchMode = false
             descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
         }
-        spaceWebViewBridge = SpaceWebViewBridge(::prepareAccountWebViewForSpace)
+        spaceWebViewBridge = SpaceWebViewBridge(
+            ::prepareAccountWebViewForSpace,
+            isProfileIsolationSupported = { webViewManager.isProfileIsolationSupported }
+        )
+        webViewManager.onPermissionRequestCanceledCallback = {
+            pendingWebPermissionRequest = null
+        }
         voiceCallManager = VoiceCallManager(this)
         groupRoom = GroupRoom(
             scope = lifecycleScope,
@@ -306,7 +312,7 @@ class MainActivity : ComponentActivity() {
         if (!webViewManager.isMultiProfileSupported) {
             Toast.makeText(
                 this,
-                "WebView perangkat tidak mendukung Multi-Profile terisolasi.",
+                "PERINGATAN: WebView tidak mendukung isolasi multi-profile. Mode multi-akun dan Ruang Ngopi dibatasi agar sesi tidak tercampur; gunakan satu akun saja atau perbarui Android System WebView.",
                 Toast.LENGTH_LONG
             ).show()
         }
@@ -768,6 +774,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun wakeGroupMembers(members: List<RoomMember>) {
+        if (!webViewManager.isProfileIsolationSupported) {
+            members.forEach { groupRoom.setMemberWakeStatus(it.account.id, "Diblokir • isolasi profil tidak didukung") }
+            Toast.makeText(this, "Ruang Ngopi diblokir: isolasi profil WebView tidak didukung, sesi akun bisa tercampur.", Toast.LENGTH_LONG).show()
+            return
+        }
         groupWakeJob?.cancel()
         refreshWebViewProtection()
         if (members.isEmpty()) return
@@ -814,6 +825,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun warmGroupRoomAgent(account: MuseAccount) {
+        if (!webViewManager.isProfileIsolationSupported) {
+            groupRoom.setMemberWakeStatus(account.id, "Diblokir • isolasi profil tidak didukung")
+            Toast.makeText(this, "Grup diblokir: isolasi profil WebView tidak didukung.", Toast.LENGTH_LONG).show()
+            return
+        }
         val member = groupRoom.members.firstOrNull { it.account.id == account.id } ?: return
         if (!member.hasSavedCookie) {
             groupRoom.setMemberWakeStatus(account.id, "Belum login")
@@ -1067,7 +1083,10 @@ class MainActivity : ComponentActivity() {
             activeAccountId = null
         }
         webViewManager.clearSavedUrl(this, account.id)
-        webViewManager.resetOrDeleteProfile(account.id)
+        val profileReset = webViewManager.resetOrDeleteProfile(account.id)
+        if (!profileReset) {
+            Toast.makeText(this, "Sesi bersama tidak dihapus karena isolasi profil tidak didukung; akun lain tidak ikut ter-reset.", Toast.LENGTH_LONG).show()
+        }
         warmAccountIds = webViewManager.warmAccountIds
         val updated = accounts.map { item ->
             if (item.id == account.id) {
@@ -1129,7 +1148,10 @@ class MainActivity : ComponentActivity() {
         }
         accountRepository.deleteAvatarImage(account.avatarPath)
         webViewManager.clearSavedUrl(this, account.id)
-        webViewManager.resetOrDeleteProfile(account.id)
+        val profileReset = webViewManager.resetOrDeleteProfile(account.id)
+        if (!profileReset) {
+            Toast.makeText(this, "Sesi bersama tidak dihapus karena isolasi profil tidak didukung; akun lain tidak ikut ter-reset.", Toast.LENGTH_LONG).show()
+        }
         warmAccountIds = webViewManager.warmAccountIds
         val updated = accounts.filterNot { it.id == account.id }
         accounts = updated

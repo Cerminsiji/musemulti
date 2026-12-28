@@ -19,6 +19,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -27,6 +28,7 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 internal data class RoomMember(
     val account: MuseAccount,
@@ -96,15 +98,32 @@ internal class GroupRoom(
         private set
 
     private var pollingJob: Job? = null
+    private var sendJob: Job? = null
     private val activeDispatchJobs = CopyOnWriteArrayList<Job>()
     private val accountMutexes = ConcurrentHashMap<String, Mutex>()
     // Hemat RAM: at most two tagged accounts have a live WebView turn at once;
     // further tagged accounts queue instead of all waking together.
     private val dispatchSemaphore = Semaphore(MAX_PARALLEL_DISPATCH)
-    private val activeTurnCounts = ConcurrentHashMap<String, AtomicInteger>()
-    private val statusByAccount = ConcurrentHashMap<String, String>()
+    // Generation + per-turn tokens (audit B9/B15): cancelling bumps the
+    // generation and clears the token registry, so a stale job's `finally`
+    // can only remove its own token and can never lower the count or clear
+    // the status of a newer turn.
+    private val dispatchGeneration = AtomicLong(0L)
+    private val turnTokenSeq = AtomicLong(0L)
+    private val activeTurnAccount = ConcurrentHashMap<Long, String>()
+    private val turnStatus = ConcurrentHashMap<Long, String>()
+    private val turnJobs = ConcurrentHashMap<Long, Job>()
+    private val cancelledTurnTokens: MutableSet<Long> = ConcurrentHashMap.newKeySet()
+    // Dedup of agent replies already posted for a root message (audit B14).
+    private val postedReplyKeys: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val suppressUnreadUntilMs = ConcurrentHashMap<String, Long>()
     private var lastMessageId: Long = 0L
+
+    /** Identity of the group a job belongs to; results for another group are dropped. */
+    private fun groupKeyOf(cfg: SpaceConfig): String = "${cfg.groupId}|${cfg.normalizedRoom}"
+
+    private fun isCurrentGroup(cfg: SpaceConfig): Boolean =
+        groupKeyOf(cfg) == groupKeyOf(config)
 
     fun isDispatchingAccount(accountId: String): Boolean = accountId in activeDispatchAccountIds
 
@@ -203,15 +222,26 @@ internal class GroupRoom(
         memberAccountIds: List<String>,
         accentId: String,
         iconId: String
-    ): Result<String> = spaceClient.updateGroup(
-        groupId, name, memberAccountIds, accentId, iconId
-    ).map { group ->
-        groups = spaceClient.loadGroups()
-        config = spaceClient.loadConfig()
-        refreshActiveMembers()
-        selectedIds = selectedIds.intersect(members.map { it.account.id }.toSet())
-        if (group.id == config.groupId) wakeActiveGroup()
-        group.safeName
+    ): Result<String> {
+        val previousMemberIds = groups.firstOrNull { it.id == groupId }
+            ?.memberAccountIds.orEmpty().toSet()
+        return spaceClient.updateGroup(
+            groupId, name, memberAccountIds, accentId, iconId
+        ).map { group ->
+            // Members removed from the active group must not keep dispatching
+            // into it (audit B15); other members' turns continue.
+            if (group.id == config.groupId) {
+                val removed = previousMemberIds - group.memberAccountIds.toSet()
+                if (removed.isNotEmpty()) cancelDispatchForAccounts(removed)
+            }
+            groups = spaceClient.loadGroups()
+            config = spaceClient.loadConfig()
+            refreshActiveMembers()
+            selectedIds = selectedIds.intersect(members.map { it.account.id }.toSet())
+            callMemberIds = callMemberIds.intersect(members.map { it.account.id }.toSet())
+            if (group.id == config.groupId) wakeActiveGroup()
+            group.safeName
+        }
     }
 
     fun deleteGroup(groupId: String): Result<String> {
@@ -312,11 +342,16 @@ internal class GroupRoom(
     fun startPolling() {
         if (!config.isConfigured) return
         if (pollingJob?.isActive == true) return
+        val pollingConfig = config
         pollingJob = scope.launch {
-            fetchIncremental(initial = messages.isEmpty())
-            while (isActive) {
+            // Bound to the group that started polling; switching groups
+            // cancels dispatch and the next startPolling rebinds. A stale
+            // fetch for the old group is discarded in fetchIncremental.
+            fetchIncremental(initial = messages.isEmpty(), expectedConfig = pollingConfig)
+            while (isActive && isCurrentGroup(pollingConfig)) {
                 delay(2500L)
-                fetchIncremental(initial = false)
+                if (!isCurrentGroup(pollingConfig)) break
+                fetchIncremental(initial = false, expectedConfig = pollingConfig)
             }
         }
     }
@@ -327,27 +362,62 @@ internal class GroupRoom(
     }
 
     fun cancelDispatch() {
-        activeDispatchJobs.forEach { it.cancel() }
+        // Bump generation first: any job still unwinding belongs to the old
+        // generation and its finally/status writes become no-ops.
+        dispatchGeneration.incrementAndGet()
+        sendJob?.cancel()
+        sendJob = null
+        isSending = false
+        val jobs = activeDispatchJobs.toList()
         activeDispatchJobs.clear()
-        activeTurnCounts.clear()
-        statusByAccount.clear()
+        turnJobs.values.forEach { it.cancel() }
+        turnJobs.clear()
+        jobs.forEach { it.cancel() }
+        activeTurnAccount.clear()
+        turnStatus.clear()
         dispatchStatus = null
         activeDispatchAccountIds = emptySet()
     }
 
+    /** Cancel only the given accounts' turns; other members keep running. */
+    private fun cancelDispatchForAccounts(accountIds: Set<String>) {
+        val tokens = activeTurnAccount.entries
+            .filter { it.value in accountIds }
+            .map { it.key }
+        tokens.forEach { token ->
+            cancelledTurnTokens.add(token)
+            turnJobs[token]?.cancel()
+            activeTurnAccount.remove(token)
+            turnStatus.remove(token)
+        }
+        if (tokens.isNotEmpty()) publishAggregateStatus()
+    }
+
     fun refreshNow() {
         if (!config.isConfigured) return
+        val refreshConfig = config
         scope.launch {
+            if (!isCurrentGroup(refreshConfig)) return@launch
             lastMessageId = 0L
-            fetchIncremental(initial = true)
+            fetchIncremental(initial = true, expectedConfig = refreshConfig)
         }
     }
 
-    private suspend fun fetchIncremental(initial: Boolean) {
-        if (!config.isConfigured) return
+    private suspend fun fetchIncremental(
+        initial: Boolean,
+        expectedConfig: SpaceConfig = config
+    ) {
+        if (!expectedConfig.isConfigured) return
+        if (!isCurrentGroup(expectedConfig)) return
         if (initial) isLoadingMessages = true
-        val res = spaceClient.fetchMessages(config, afterId = if (initial) 0L else lastMessageId)
-        if (initial) isLoadingMessages = false
+        val res = spaceClient.fetchMessages(
+            expectedConfig,
+            afterId = if (initial) 0L else lastMessageId
+        )
+        if (initial && isCurrentGroup(expectedConfig)) isLoadingMessages = false
+        // Group changed while fetching: never mix the old group's messages
+        // (or resurrect deleted ones) into the new group.
+        if (!isCurrentGroup(expectedConfig)) return
         res.onSuccess { fetched ->
             isConnected = true
             if (errorMessage?.contains("memuat", ignoreCase = true) == true) {
@@ -409,16 +479,18 @@ internal class GroupRoom(
     }
 
     fun resolvedSelectedMembers(): List<RoomMember> {
-        val mentionedIds = extractMentionedMembers(
+        val mentionedIds = resolveMentions(
             text = draft,
             roster = members,
-            excludeAccountId = null
-        ).map { it.account.id }.toSet()
+            excludeAccountId = null,
+            fromAgentReply = false
+        ).members.map { it.account.id }.toSet()
         return members.filter { it.account.id in selectedIds || it.account.id in mentionedIds }
     }
 
     fun hasMessageBodyText(): Boolean {
         var stripped = ROOM_MENTION.replace(draft, " ")
+        stripped = EVERYONE_MENTION.replace(stripped, " ")
         members.forEach { member ->
             if (member.account.label.isNotBlank()) {
                 val labelRe = Regex(
@@ -539,10 +611,13 @@ internal class GroupRoom(
 
     private fun findMemberForMessage(message: SpaceMessage): RoomMember? {
         if (message.role == "agent") {
-            return members.firstOrNull {
-                it.account.label.equals(message.sender, ignoreCase = true) ||
-                    it.mention.equals(message.sender, ignoreCase = true)
+            members.firstOrNull { it.mention.equals(message.sender, ignoreCase = true) }
+                ?.let { return it }
+            val byLabel = members.filter {
+                it.account.label.equals(message.sender, ignoreCase = true)
             }
+            // Ambiguous label: never guess which account sent it.
+            return byLabel.singleOrNull()
         }
         val firstMention = message.mentions.firstOrNull()
         if (!firstMention.isNullOrBlank()) {
@@ -568,17 +643,24 @@ internal class GroupRoom(
 
     fun resendMessageToAgents(message: SpaceMessage) {
         if (!config.isConfigured || webBridge == null) return
-        val mentionedMembers = if (message.mentions.isNotEmpty()) {
-            val lowerSet = message.mentions.map { compactMentionKey(it) }.toSet()
-            members.filter {
-                compactMentionKey(it.mention) in lowerSet ||
-                    compactMentionKey(it.account.label) in lowerSet
-            }
+        val resolution = if (message.mentions.isNotEmpty()) {
+            // Stored mentions are exact handles; match them exactly, never
+            // by compacted alias (audit B8).
+            val exactHandles = message.mentions.map { it.lowercase(Locale.ROOT) }.toSet()
+            MentionResolution(
+                members = members.filter { it.mention.lowercase(Locale.ROOT) in exactHandles },
+                ambiguousHandles = emptyList()
+            )
         } else {
-            extractMentionedMembers(message.text, members, excludeAccountId = null)
+            resolveMentions(message.text, members, excludeAccountId = null, fromAgentReply = false)
+        }
+        if (resolution.ambiguousHandles.isNotEmpty()) {
+            errorMessage = "Mention ambigu (${resolution.ambiguousHandles.joinToString(", ") { "@$it" }}) " +
+                "cocok ke lebih dari satu akun; tidak ada yang dibangunkan. Pakai @handle persis."
+            return
         }
         // Only accounts mentioned in the original message are woken.
-        val targets = mentionedMembers
+        val targets = resolution.members
         if (targets.isEmpty()) {
             errorMessage = "Pesan ini tidak men-tag akun mana pun. Tag akun tujuan dulu, lalu kirim ulang."
             return
@@ -592,7 +674,9 @@ internal class GroupRoom(
             replyTo = null,
             fromSender = null,
             relayDepth = 0,
-            afterMessageId = message.id
+            afterMessageId = message.id,
+            budget = RelayBudget.forRoot(config, message.id, targets.size),
+            senderAccountId = null
         )
     }
 
@@ -603,6 +687,7 @@ internal class GroupRoom(
     fun clearHistory() {
         if (!config.isConfigured || isSending) return
         cancelDispatch()
+        sendJob?.cancel()
         replyingTo = null
         scope.launch {
             spaceClient.clearRoom(config).onSuccess {
@@ -616,10 +701,8 @@ internal class GroupRoom(
     }
 
     fun invalidate(accountId: String) {
-        if (accountId in activeDispatchAccountIds) {
-            activeDispatchAccountIds = activeDispatchAccountIds - accountId
-            if (activeDispatchAccountIds.isEmpty()) cancelDispatch()
-        }
+        // Stop only this account's turns; do not kill other members' work.
+        cancelDispatchForAccounts(setOf(accountId))
         allMembers = allMembers.filterNot { it.account.id == accountId }
         groups.forEach { group ->
             if (accountId in group.memberAccountIds) {
@@ -647,10 +730,28 @@ internal class GroupRoom(
         val attachedItems = pendingAttachments.toList()
         if (rawInput.isEmpty() && attachedItems.isEmpty()) return "Tulis pesan atau lampirkan file terlebih dahulu."
 
-        val wantsEveryone = EVERYONE_MENTION.containsMatchIn(rawInput)
+        // @semua inside quotes/code/examples is not an instruction, and it
+        // only ever wakes members of the currently active group.
+        val unquotedInput = stripQuotedAndCode(rawInput)
+        val wantsEveryone = EVERYONE_MENTION.containsMatchIn(unquotedInput)
+        val mentionResolution = resolveMentions(
+            text = rawInput,
+            roster = members,
+            excludeAccountId = null,
+            fromAgentReply = false
+        )
+        if (!wantsEveryone && mentionResolution.ambiguousHandles.isNotEmpty()) {
+            return "Mention ambigu (" +
+                mentionResolution.ambiguousHandles.joinToString(", ") { "@$it" } +
+                ") cocok ke lebih dari satu akun, jadi tidak ada yang dibangunkan. " +
+                "Pakai @handle persis dari daftar anggota."
+        }
         val explicitRecipients = when {
             wantsEveryone -> members
-            else -> resolvedSelectedMembers().ifEmpty {
+            else -> members.filter {
+                it.account.id in selectedIds ||
+                    it.account.id in mentionResolution.members.map { m -> m.account.id }
+            }.ifEmpty {
                 // Voice-call turns go only to the accounts in the call.
                 members.filter { it.account.id in callMemberIds }
             }
@@ -678,7 +779,11 @@ internal class GroupRoom(
         val attachmentBadgeLines = if (attachedItems.isNotEmpty()) {
             attachedItems.joinToString("\n") { item ->
                 val sizeLabel = formatAttachmentSize(item.sizeBytes)
-                if (sizeLabel.isNotEmpty()) "📎 ${item.fileName} ($sizeLabel)" else "📎 ${item.fileName}"
+                if (sizeLabel.isNotEmpty()) {
+                    "📎 Lampiran diminta: ${item.fileName} ($sizeLabel)"
+                } else {
+                    "📎 Lampiran diminta: ${item.fileName}"
+                }
             }
         } else {
             ""
@@ -705,8 +810,9 @@ internal class GroupRoom(
         val activeConfig = config
         val currentRoster = members
         val appContext = context.applicationContext
+        val sendGeneration = dispatchGeneration.get()
 
-        scope.launch {
+        sendJob = scope.launch {
             val localPayloads = if (attachedItems.isNotEmpty()) {
                 withContext(Dispatchers.IO) {
                     readAttachmentPayloads(appContext, attachedItems)
@@ -714,12 +820,17 @@ internal class GroupRoom(
             } else {
                 emptyList()
             }
-            if (attachedItems.isNotEmpty() && localPayloads.isEmpty()) {
-                isSending = false
-                draft = rawInput
-                pendingAttachments = attachedItems
-                replyingTo = replyTarget
-                errorMessage = "Gagal membaca file lampiran (pastikan ukuran <= 6 MB)."
+            if (localPayloads.size != attachedItems.size) {
+                // One unreadable file fails the whole send; never silently
+                // drop it and claim the rest were attached.
+                if (sendGeneration == dispatchGeneration.get()) isSending = false
+                if (isCurrentGroup(activeConfig)) {
+                    draft = rawInput
+                    pendingAttachments = attachedItems
+                    replyingTo = replyTarget
+                    errorMessage = "Gagal membaca sebagian file lampiran " +
+                        "(${localPayloads.size}/${attachedItems.size} terbaca, pastikan ukuran <= 6 MB); pesan tidak dikirim."
+                }
                 return@launch
             }
 
@@ -730,8 +841,16 @@ internal class GroupRoom(
                 mentions = mentionHandles,
                 role = "user"
             )
-            isSending = false
+            if (sendGeneration == dispatchGeneration.get()) isSending = false
             res.onSuccess { created ->
+                // Posted to the group it was written in. If the user has
+                // since switched groups (or cancelled), do not mix the
+                // result into the new group and do not start its relay.
+                if (!isCurrentGroup(activeConfig) ||
+                    sendGeneration != dispatchGeneration.get()
+                ) {
+                    return@onSuccess
+                }
                 if (messages.none { it.id == created.id }) {
                     messages = (messages + created).takeLast(200)
                 }
@@ -748,10 +867,15 @@ internal class GroupRoom(
                         fromSender = null,
                         relayDepth = 0,
                         afterMessageId = created.id,
-                        attachments = localPayloads
+                        attachments = localPayloads,
+                        budget = RelayBudget.forRoot(
+                            activeConfig, created.id, dispatchTargets.size
+                        ),
+                        senderAccountId = null
                     )
                 }
             }.onFailure { err ->
+                if (!isCurrentGroup(activeConfig)) return@onFailure
                 draft = rawInput
                 pendingAttachments = attachedItems
                 replyingTo = replyTarget
@@ -762,17 +886,17 @@ internal class GroupRoom(
     }
 
     private fun publishAggregateStatus() {
-        val activeIds = activeTurnCounts.entries
-            .filter { it.value.get() > 0 }
-            .map { it.key }
-            .toSet()
+        val activeIds = activeTurnAccount.values.toSet()
         activeDispatchAccountIds = activeIds
         val activeMembers = members.filter { it.account.id in activeIds }
         dispatchStatus = when (activeMembers.size) {
             0 -> null
             1 -> {
                 val only = activeMembers.first()
-                statusByAccount[only.account.id] ?: "${only.account.label} sedang menjawab..."
+                val token = activeTurnAccount.entries
+                    .filter { it.value == only.account.id }
+                    .maxOfOrNull { it.key }
+                (token?.let { turnStatus[it] }) ?: "${only.account.label} sedang menjawab..."
             }
             else -> {
                 val names = activeMembers.joinToString(", ") { it.account.label }
@@ -790,14 +914,44 @@ internal class GroupRoom(
         fromSender: String? = null,
         relayDepth: Int = 0,
         afterMessageId: Long,
-        attachments: List<LocalAttachmentPayload> = emptyList()
+        attachments: List<LocalAttachmentPayload> = emptyList(),
+        budget: RelayBudget,
+        senderAccountId: String?
     ) {
         val bridge = webBridge ?: return
+        // Never dispatch into a group the user has already left.
+        if (!isCurrentGroup(activeConfig)) return
+        val generation = dispatchGeneration.get()
         val job = scope.launch {
             val failures = mutableListOf<String>()
-            val readyTargets = mutableListOf<RoomMember>()
+            val notes = mutableListOf<String>()
 
-            for (member in targets) {
+            // Targets must still be members of this group right now.
+            val currentMemberIds = groups.firstOrNull { it.id == activeConfig.groupId }
+                ?.memberAccountIds?.toSet()
+            val inGroupTargets = targets.distinctBy { it.account.id }.filter { member ->
+                currentMemberIds == null || member.account.id in currentMemberIds
+            }
+            if (inGroupTargets.size != targets.distinctBy { it.account.id }.size) {
+                notes.add("Sebagian target bukan lagi anggota grup ini dan tidak dibangunkan.")
+            }
+
+            // Global budget + sender->target dedup for the whole root
+            // message (audit B8): branching cannot multiply turns without
+            // bound, and the same pair is never woken twice per root.
+            val reservedTargets = mutableListOf<RoomMember>()
+            for (member in inGroupTargets) {
+                when (budget.tryReserve(senderAccountId, member.account.id)) {
+                    RelayBudget.ReserveResult.RESERVED -> reservedTargets.add(member)
+                    RelayBudget.ReserveResult.DUPLICATE_PAIR ->
+                        notes.add("Estafet ke ${member.account.label} dilewati (sudah pernah dari pengirim yang sama untuk pesan ini).")
+                    RelayBudget.ReserveResult.BUDGET_EXHAUSTED ->
+                        notes.add("Budget estafet pesan ini habis (${budget.maxTotalTurns} turn); ${member.account.label} tidak dibangunkan.")
+                }
+            }
+
+            val readyTargets = mutableListOf<RoomMember>()
+            for (member in reservedTargets) {
                 if (!member.hasSavedCookie) {
                     failures.add("${member.account.label} belum login di muse.ai")
                 } else {
@@ -806,158 +960,251 @@ internal class GroupRoom(
             }
 
             if (readyTargets.isEmpty()) {
-                if (failures.isNotEmpty()) errorMessage = failures.distinct().joinToString(" | ")
+                val combined = (failures + notes).distinct()
+                if (combined.isNotEmpty() && isCurrentGroup(activeConfig) &&
+                    generation == dispatchGeneration.get()
+                ) {
+                    errorMessage = combined.joinToString(" | ")
+                }
                 return@launch
             }
 
             val snapshotMessages = messages.toList()
             val baselineIdForTurn = lastMessageId.coerceAtLeast(afterMessageId)
-            readyTargets.forEach { member ->
-                activeTurnCounts.computeIfAbsent(member.account.id) { AtomicInteger(0) }.incrementAndGet()
-                val initialStatus = if (!fromSender.isNullOrBlank()) {
+            val tokensByAccount = readyTargets.associate { member ->
+                val token = turnTokenSeq.incrementAndGet()
+                activeTurnAccount[token] = member.account.id
+                turnStatus[token] = if (!fromSender.isNullOrBlank()) {
                     "Estafet $fromSender -> ${member.account.label}..."
                 } else {
                     "Bangun..."
                 }
-                statusByAccount[member.account.id] = initialStatus
-                setMemberWakeStatus(member.account.id, "Menyiapkan")
+                member.account.id to token
             }
-            publishAggregateStatus()
+            withContext(Dispatchers.Main) {
+                if (generation == dispatchGeneration.get()) {
+                    readyTargets.forEach { setMemberWakeStatus(it.account.id, "Menyiapkan") }
+                    publishAggregateStatus()
+                }
+            }
 
             try {
-                coroutineScope {
+                // Supervisor: cancelling one member's turn (removed from the
+                // group / invalidated) must not cancel its siblings.
+                supervisorScope {
                     readyTargets.map { member ->
                         async(Dispatchers.Default) {
+                            val token = tokensByAccount.getValue(member.account.id)
+                            turnJobs[token] = coroutineContext[Job] ?: return@async
                             val mutex = accountMutexes.computeIfAbsent(member.account.id) { Mutex() }
                             var permitAcquired = false
                             try {
-                                if (!dispatchSemaphore.tryAcquire()) {
-                                    statusByAccount[member.account.id] = "Antre: ${member.account.label}..."
-                                    scope.launch(Dispatchers.Main) { publishAggregateStatus() }
-                                    dispatchSemaphore.acquire()
-                                }
-                                permitAcquired = true
+                                // Account mutex BEFORE the global semaphore
+                                // (audit B13): a queued second turn for the
+                                // same account must not hold a permit that
+                                // starves other accounts. No tryAcquire
+                                // queue-jumping either.
                                 mutex.withLock {
-                                    val turnResult = bridge.dispatchTurn(
-                                        member = member,
-                                        roomName = activeConfig.normalizedRoom,
-                                        allMembers = roster,
-                                        recentMessages = snapshotMessages,
-                                        latestUserText = latestUserText,
-                                        replyTo = replyTo,
-                                        fromSender = fromSender,
-                                        relayDepth = relayDepth,
-                                        attachments = attachments,
-                                        replyStableMs = if (member.account.id in callMemberIds) {
-                                            CALL_REPLY_STABLE_MS
-                                        } else {
-                                            GROUP_REPLY_STABLE_MS
-                                        },
-                                        onProgress = { status ->
-                                            val labeledStatus = if (!fromSender.isNullOrBlank()) {
-                                                "Estafet: $status"
-                                            } else {
-                                                status
-                                            }
-                                            statusByAccount[member.account.id] = labeledStatus
-                                            scope.launch(Dispatchers.Main) {
-                                                setMemberWakeStatus(member.account.id, labeledStatus)
-                                                publishAggregateStatus()
-                                            }
-                                        }
-                                    )
-
+                                    if (token in cancelledTurnTokens ||
+                                        generation != dispatchGeneration.get()
+                                    ) {
+                                        return@withLock
+                                    }
+                                    turnStatus[token] = "Antre: ${member.account.label}..."
                                     withContext(Dispatchers.Main) {
-                                        turnResult.onSuccess { replyText ->
-                                            setMemberWakeStatus(member.account.id, "Siap")
-                                            fetchIncremental(initial = false)
-                                            val estafetTargets = extractMentionedMembers(
-                                                text = replyText,
-                                                roster = roster,
-                                                excludeAccountId = member.account.id
-                                            )
-                                            val existingPosted = messages.lastOrNull {
-                                                it.id > baselineIdForTurn &&
-                                                    it.role == "agent" &&
-                                                    it.sender.equals(member.account.label, ignoreCase = true)
-                                            }
-                                            var publishedReply: SpaceMessage? = existingPosted
-                                            if (existingPosted == null) {
-                                                spaceClient.postMessage(
-                                                    config = activeConfig,
-                                                    sender = member.account.label,
-                                                    text = replyText,
-                                                    mentions = estafetTargets.map { it.mention },
-                                                    role = "agent"
-                                                ).onSuccess { savedReply ->
-                                                    publishedReply = savedReply
-                                                    if (messages.none { it.id == savedReply.id }) {
-                                                        messages = (messages + savedReply).takeLast(200)
-                                                    }
-                                                    lastMessageId = maxOf(lastMessageId, savedReply.id)
-                                                }.onFailure { err ->
-                                                    val clean = err.localizedMessage?.takeIf { it.isNotBlank() } ?: "gagal simpan ke Space"
-                                                    failures.add(
-                                                        if (clean.contains("DNS") || clean.contains("koneksi", ignoreCase = true) || clean.contains("jaringan", ignoreCase = true)) {
-                                                            clean
-                                                        } else {
-                                                            "${member.account.label}: $clean"
+                                        if (generation == dispatchGeneration.get()) {
+                                            publishAggregateStatus()
+                                        }
+                                    }
+                                    dispatchSemaphore.acquire()
+                                    permitAcquired = true
+                                    try {
+                                        if (token in cancelledTurnTokens ||
+                                            generation != dispatchGeneration.get() ||
+                                            !isCurrentGroup(activeConfig)
+                                        ) {
+                                            return@withLock
+                                        }
+                                        val turnResult = bridge.dispatchTurn(
+                                            member = member,
+                                            roomName = activeConfig.normalizedRoom,
+                                            allMembers = roster,
+                                            recentMessages = snapshotMessages,
+                                            latestUserText = latestUserText,
+                                            replyTo = replyTo,
+                                            fromSender = fromSender,
+                                            relayDepth = relayDepth,
+                                            attachments = attachments,
+                                            replyStableMs = if (member.account.id in callMemberIds) {
+                                                CALL_REPLY_STABLE_MS
+                                            } else {
+                                                GROUP_REPLY_STABLE_MS
+                                            },
+                                            onProgress = { status ->
+                                                val labeledStatus = if (!fromSender.isNullOrBlank()) {
+                                                    "Estafet: $status"
+                                                } else {
+                                                    status
+                                                }
+                                                // Stale generation writes nothing.
+                                                if (generation == dispatchGeneration.get() &&
+                                                    token !in cancelledTurnTokens
+                                                ) {
+                                                    turnStatus[token] = labeledStatus
+                                                    scope.launch(Dispatchers.Main) {
+                                                        if (generation == dispatchGeneration.get()) {
+                                                            setMemberWakeStatus(member.account.id, labeledStatus)
+                                                            publishAggregateStatus()
                                                         }
-                                                    )
+                                                    }
                                                 }
                                             }
+                                        )
 
-                                            onAgentReply(member, replyText)
-
-                                            // Automatic agent-to-agent estafet when this agent tags another Muse account
-                                            val savedMsg = publishedReply
-                                            if (savedMsg != null &&
-                                                estafetTargets.isNotEmpty() &&
-                                                relayDepth < MAX_AGENT_RELAY_DEPTH
+                                        withContext(Dispatchers.Main) {
+                                            // Group/generation changed mid-turn:
+                                            // drop the result instead of mixing
+                                            // it into the new group.
+                                            if (generation != dispatchGeneration.get() ||
+                                                token in cancelledTurnTokens ||
+                                                !isCurrentGroup(activeConfig)
                                             ) {
-                                                launchParallelAgentRelay(
-                                                    activeConfig = activeConfig,
-                                                    targets = estafetTargets,
-                                                    roster = roster,
-                                                    latestUserText = replyText,
-                                                    replyTo = savedMsg,
-                                                    fromSender = member.account.label,
-                                                    relayDepth = relayDepth + 1,
-                                                    afterMessageId = savedMsg.id
-                                                )
+                                                return@withContext
                                             }
-                                        }.onFailure { err ->
-                                            if (err is CancellationException) throw err
-                                            setMemberWakeStatus(member.account.id, "Gagal")
-                                            failures.add(err.localizedMessage ?: "${member.account.label} gagal menjawab")
+                                            turnResult.onSuccess { replyText ->
+                                                setMemberWakeStatus(member.account.id, "Siap")
+                                                fetchIncremental(initial = false, expectedConfig = activeConfig)
+                                                val estafet = resolveMentions(
+                                                    text = replyText,
+                                                    roster = roster,
+                                                    excludeAccountId = member.account.id,
+                                                    fromAgentReply = true
+                                                )
+                                                if (estafet.ambiguousHandles.isNotEmpty()) {
+                                                    notes.add(
+                                                        "Mention ambigu dari ${member.account.label} (" +
+                                                            estafet.ambiguousHandles.joinToString(", ") { "@$it" } +
+                                                            ") tidak membangunkan akun mana pun."
+                                                    )
+                                                }
+                                                val estafetTargets = estafet.members
+                                                // Dedup (B14): only an already-posted
+                                                // reply with the SAME text from this
+                                                // sender for this root counts; another
+                                                // turn's reply never swallows this one.
+                                                val replyKey = "${budget.rootKey}|${member.account.id}|" +
+                                                    replyText.trim().hashCode()
+                                                val existingPosted = messages.lastOrNull {
+                                                    it.id > baselineIdForTurn &&
+                                                        it.role == "agent" &&
+                                                        it.sender.equals(member.account.label, ignoreCase = true) &&
+                                                        it.text.trim() == replyText.trim()
+                                                }
+                                                var publishedReply: SpaceMessage? = existingPosted
+                                                if (existingPosted == null && postedReplyKeys.add(replyKey)) {
+                                                    spaceClient.postMessage(
+                                                        config = activeConfig,
+                                                        sender = member.account.label,
+                                                        text = replyText,
+                                                        mentions = estafetTargets.map { it.mention },
+                                                        role = "agent"
+                                                    ).onSuccess { savedReply ->
+                                                        publishedReply = savedReply
+                                                        if (isCurrentGroup(activeConfig) &&
+                                                            messages.none { it.id == savedReply.id }
+                                                        ) {
+                                                            messages = (messages + savedReply).takeLast(200)
+                                                            lastMessageId = maxOf(lastMessageId, savedReply.id)
+                                                        }
+                                                    }.onFailure { err ->
+                                                        postedReplyKeys.remove(replyKey)
+                                                        val clean = err.localizedMessage?.takeIf { it.isNotBlank() } ?: "gagal simpan ke Space"
+                                                        failures.add(
+                                                            if (clean.contains("DNS") || clean.contains("koneksi", ignoreCase = true) || clean.contains("jaringan", ignoreCase = true)) {
+                                                                clean
+                                                            } else {
+                                                                "${member.account.label}: $clean"
+                                                            }
+                                                        )
+                                                    }
+                                                }
+
+                                                onAgentReply(member, replyText)
+
+                                                val savedMsg = publishedReply
+                                                if (savedMsg != null &&
+                                                    estafetTargets.isNotEmpty() &&
+                                                    relayDepth < MAX_AGENT_RELAY_DEPTH &&
+                                                    generation == dispatchGeneration.get() &&
+                                                    isCurrentGroup(activeConfig)
+                                                ) {
+                                                    launchParallelAgentRelay(
+                                                        activeConfig = activeConfig,
+                                                        targets = estafetTargets,
+                                                        roster = roster,
+                                                        latestUserText = replyText,
+                                                        replyTo = savedMsg,
+                                                        fromSender = member.account.label,
+                                                        relayDepth = relayDepth + 1,
+                                                        afterMessageId = savedMsg.id,
+                                                        budget = budget,
+                                                        senderAccountId = member.account.id
+                                                    )
+                                                } else if (estafetTargets.isNotEmpty() &&
+                                                    relayDepth >= MAX_AGENT_RELAY_DEPTH
+                                                ) {
+                                                    notes.add("Estafet berhenti di kedalaman maksimum ($MAX_AGENT_RELAY_DEPTH).")
+                                                }
+                                            }.onFailure { err ->
+                                                if (err is CancellationException) throw err
+                                                setMemberWakeStatus(member.account.id, "Gagal")
+                                                failures.add(err.localizedMessage ?: "${member.account.label} gagal menjawab")
+                                            }
                                         }
+                                    } finally {
+                                        if (permitAcquired) dispatchSemaphore.release()
                                     }
                                 }
+                            } catch (cancelled: CancellationException) {
+                                // This turn was cancelled (generation bump,
+                                // member removed, group switch). Siblings in
+                                // the supervisor scope are unaffected; the
+                                // finally below only removes this token.
                             } finally {
-                                if (permitAcquired) dispatchSemaphore.release()
                                 markUnreadSuppressed(member.account.id, 5_000L)
+                                // Remove ONLY this turn's token. If cancel
+                                // already cleared the registry, this is a
+                                // no-op and cannot touch a newer turn.
+                                val wasActive = activeTurnAccount.remove(token) != null
+                                turnStatus.remove(token)
+                                turnJobs.remove(token)
+                                cancelledTurnTokens.remove(token)
                                 withContext(Dispatchers.Main) {
-                                    onAccountTurnFinished(member.account.id)
-                                    val remaining = activeTurnCounts[member.account.id]?.decrementAndGet() ?: 0
-                                    if (remaining <= 0) {
-                                        activeTurnCounts.remove(member.account.id)
-                                        statusByAccount.remove(member.account.id)
-                                        // Let the host sleep this WebView after a
-                                        // grace period to give the RAM back.
-                                        onAccountIdle(member.account.id)
+                                    if (generation == dispatchGeneration.get()) {
+                                        onAccountTurnFinished(member.account.id)
+                                        if (wasActive &&
+                                            activeTurnAccount.values.none { it == member.account.id }
+                                        ) {
+                                            onAccountIdle(member.account.id)
+                                        }
+                                        publishAggregateStatus()
                                     }
-                                    publishAggregateStatus()
                                 }
                             }
                         }
                     }.awaitAll()
                 }
             } finally {
-                publishAggregateStatus()
+                withContext(Dispatchers.Main) {
+                    if (generation == dispatchGeneration.get()) publishAggregateStatus()
+                }
             }
 
-            if (failures.isNotEmpty()) {
-                errorMessage = failures.distinct().joinToString(" | ")
+            val combined = (failures + notes).distinct()
+            if (combined.isNotEmpty() && isCurrentGroup(activeConfig) &&
+                generation == dispatchGeneration.get()
+            ) {
+                errorMessage = combined.joinToString(" | ")
             }
         }
         activeDispatchJobs.add(job)
@@ -1015,42 +1262,162 @@ internal fun formatAttachmentSize(bytes: Long): String {
     }
 }
 
-private fun compactMentionKey(raw: String): String =
-    raw.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "")
+/**
+ * Global estafet budget for ONE root message in ONE group (audit B8):
+ * total turns across all branches, plus sender->target pair dedup.
+ * Depth alone never bounds a branching relay; this does.
+ */
+internal class RelayBudget private constructor(
+    val rootKey: String,
+    val maxTotalTurns: Int
+) {
+    enum class ReserveResult { RESERVED, DUPLICATE_PAIR, BUDGET_EXHAUSTED }
 
-private fun extractMentionedMembers(
+    private val usedTurns = AtomicInteger(0)
+    private val seenPairs: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    fun tryReserve(senderAccountId: String?, targetAccountId: String): ReserveResult {
+        val pair = "${senderAccountId ?: "user"}->$targetAccountId"
+        if (!seenPairs.add(pair)) return ReserveResult.DUPLICATE_PAIR
+        while (true) {
+            val used = usedTurns.get()
+            if (used >= maxTotalTurns) {
+                seenPairs.remove(pair)
+                return ReserveResult.BUDGET_EXHAUSTED
+            }
+            if (usedTurns.compareAndSet(used, used + 1)) return ReserveResult.RESERVED
+        }
+    }
+
+    companion object {
+        fun forRoot(config: SpaceConfig, rootMessageId: Long, initialTargets: Int): RelayBudget {
+            // Enough for the initial fan-out plus a bounded estafet chain,
+            // never unbounded branching.
+            val maxTotal = (initialTargets.coerceAtLeast(1) * 2)
+                .coerceIn(MIN_RELAY_BUDGET_TURNS, MAX_RELAY_BUDGET_TURNS)
+            return RelayBudget(
+                rootKey = "${config.groupId}|${config.normalizedRoom}|$rootMessageId",
+                maxTotalTurns = maxTotal
+            )
+        }
+    }
+}
+
+private const val MIN_RELAY_BUDGET_TURNS = 8
+private const val MAX_RELAY_BUDGET_TURNS = 24
+
+internal data class MentionResolution(
+    val members: List<RoomMember>,
+    /** Alias tokens matching more than one account; nobody is woken for them. */
+    val ambiguousHandles: List<String>
+)
+
+/**
+ * Remove fenced/inline code, blockquote lines, quoted spans, and
+ * example lines so a quoted "@handle" / "@semua" example cannot trigger
+ * a wake (audit B8). Used for agent replies and @semua detection.
+ */
+internal fun stripQuotedAndCode(text: String): String {
+    var stripped = text
+    stripped = Regex("(?s)```.*?```").replace(stripped, " ")
+    stripped = Regex("`[^`\\n]*`").replace(stripped, " ")
+    stripped = stripped.lineSequence()
+        .filterNot { line ->
+            val trimmed = line.trimStart()
+            trimmed.startsWith(">") ||
+                Regex("(?i)^(contoh|example|misal|misalnya|e\\.g\\.)\\b").containsMatchIn(trimmed)
+        }
+        .joinToString("\n")
+    stripped = Regex("\"[^\"]*\"").replace(stripped, " ")
+    stripped = Regex("“[^”]*”").replace(stripped, " ")
+    stripped = Regex("'[^'\\n]*'").replace(stripped, " ")
+    return stripped
+}
+
+/**
+ * Deterministic mention routing (audit B8):
+ * 1. Exact unique @handle is the primary routing key (case-insensitive,
+ *    punctuation significant: @muse-1 is not @muse1).
+ * 2. A spaced alias (@Account Label / detected name) only routes when it
+ *    belongs to exactly one roster member; ambiguous aliases wake nobody
+ *    and are reported.
+ * 3. Agent replies are stripped of quotes/code/examples first, and
+ *    @semua in an agent reply never wakes anyone.
+ */
+internal fun resolveMentions(
     text: String,
     roster: List<RoomMember>,
-    excludeAccountId: String?
-): List<RoomMember> {
-    if (text.isBlank() || roster.isEmpty()) return emptyList()
-    val handleKeys = ROOM_MENTION.findAll(text)
-        .map { compactMentionKey(it.groupValues[1]) }
-        .filter { it.isNotEmpty() }
+    excludeAccountId: String?,
+    fromAgentReply: Boolean
+): MentionResolution {
+    if (text.isBlank() || roster.isEmpty()) {
+        return MentionResolution(emptyList(), emptyList())
+    }
+    val searchable = if (fromAgentReply) stripQuotedAndCode(text) else text
+    val candidates = roster.filter { it.account.id != excludeAccountId }
+
+    val resolved = linkedSetOf<String>()
+    val ambiguous = linkedSetOf<String>()
+
+    // 1. Exact handles.
+    val handleTokens = ROOM_MENTION.findAll(searchable)
+        .map { it.groupValues[1].lowercase(Locale.ROOT) }
         .toSet()
+    val everyoneTokens = setOf("semua", "all", "everyone")
+    for (token in handleTokens) {
+        if (token in everyoneTokens) continue
+        val exact = candidates.filter { it.mention.lowercase(Locale.ROOT) == token }
+        when {
+            exact.size == 1 -> resolved.add(exact.first().account.id)
+            exact.size > 1 -> ambiguous.add(token)
+            else -> {
+                // Single-token alias (label without spaces etc.): only if unique.
+                val aliasMatches = candidates.filter { member ->
+                    listOf(
+                        member.account.label,
+                        member.account.detectedName.orEmpty(),
+                        member.account.vmName.orEmpty()
+                    ).any { alias ->
+                        alias.trim().lowercase(Locale.ROOT) == token
+                    }
+                }
+                when {
+                    aliasMatches.size == 1 -> resolved.add(aliasMatches.first().account.id)
+                    aliasMatches.size > 1 -> ambiguous.add(token)
+                }
+            }
+        }
+    }
 
-    return roster.filter { candidate ->
-        if (excludeAccountId != null && candidate.account.id == excludeAccountId) return@filter false
-        val aliasKeys = listOf(
-            candidate.mention,
-            candidate.account.label,
-            candidate.account.detectedName.orEmpty(),
-            candidate.account.vmName.orEmpty()
-        ).map(::compactMentionKey).filter { it.isNotEmpty() }.toSet()
-        val matchedHandle = aliasKeys.any { it in handleKeys }
-        if (matchedHandle) return@filter true
-
-        // Also match spaced @Account Label mentions (e.g. "@Muse 1" or "@Konten Kreator")
-        listOf(candidate.account.label, candidate.account.detectedName.orEmpty())
+    // 2. Spaced aliases, e.g. "@Muse 1" — exact text, unique owner only.
+    val aliasOwners = mutableMapOf<String, MutableList<RoomMember>>()
+    candidates.forEach { member ->
+        listOf(member.account.label, member.account.detectedName.orEmpty())
             .map { it.trim() }
-            .filter { it.isNotBlank() }
-            .any { alias ->
-                Regex(
-                    "(?<![\\p{L}\\p{N}_@])@${Regex.escape(alias)}(?![\\p{L}\\p{N}_])",
-                    RegexOption.IGNORE_CASE
-                ).containsMatchIn(text)
+            .filter { it.contains(' ') }
+            .forEach { alias ->
+                aliasOwners.getOrPut(alias.lowercase(Locale.ROOT)) { mutableListOf() }
+                    .add(member)
             }
     }
+    for ((aliasLower, owners) in aliasOwners) {
+        val aliasPattern = Regex(
+            "(?<![\\p{L}\\p{N}_@])@${Regex.escape(aliasLower)}(?![\\p{L}\\p{N}_])",
+            RegexOption.IGNORE_CASE
+        )
+        if (!aliasPattern.containsMatchIn(searchable)) continue
+        val distinctOwners = owners.distinctBy { it.account.id }
+        if (distinctOwners.size == 1) {
+            resolved.add(distinctOwners.first().account.id)
+        } else {
+            ambiguous.add(aliasLower)
+        }
+    }
+
+    return MentionResolution(
+        members = candidates.filter { it.account.id in resolved },
+        ambiguousHandles = ambiguous.toList()
+    )
 }
 
 private fun buildRoomMembers(

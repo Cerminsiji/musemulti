@@ -31,14 +31,25 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.webkit.ProfileStore
+import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.museai.container.ui.MuseAccount
 import com.museai.container.ui.MuseUsageQuota
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedOutputStream
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.URLDecoder
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 class MuseWebViewManager {
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -54,6 +65,48 @@ class MuseWebViewManager {
     private val scheduledTasksCallbacks = mutableMapOf<String, (List<String>) -> Unit>()
     private val pageErrorCallbacks = mutableMapOf<String, (String) -> Unit>()
     private val permissionCallbacks = mutableMapOf<String, (PermissionRequest) -> Unit>()
+    private val fileChooserCallbacks = mutableMapOf<
+        String,
+        (ValueCallback<Array<Uri>>, WebChromeClient.FileChooserParams) -> Boolean
+        >()
+    private val pendingPermissionRequests = mutableMapOf<String, PermissionRequest>()
+
+    /** Accounts whose main frame is currently on an exact trusted Muse origin. */
+    private val trustedMuseAccounts: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val rendererGoneAccountIdSet: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val lastRendererGoneAtMs = ConcurrentHashMap<String, Long>()
+
+    /**
+     * Called when the system cancels a pending camera/mic request so the UI
+     * can clear its own pending request. Set once by the UI layer.
+     */
+    var onPermissionRequestCanceledCallback: ((accountId: String) -> Unit)? = null
+
+    /** Account currently shown in the foreground, if any. */
+    var foregroundAccountId: String? = null
+        private set
+
+    /**
+     * In the shared-cookie fallback (no multi-profile support) this is the
+     * single account that owns the shared session. Other accounts must not
+     * run concurrently (group/call) because their logins would mix.
+     */
+    var fallbackActiveAccountId: String? = null
+        private set
+
+    // Bounded single-thread executor for every blob/data download. Chunk
+    // writes, decoding, and the final copy to Downloads run here in FIFO
+    // order; no thread is created per bridge call.
+    private val downloadExecutor = ThreadPoolExecutor(
+        1, 1, 30L, TimeUnit.SECONDS,
+        ArrayBlockingQueue(MAX_QUEUED_DOWNLOAD_TASKS),
+        ThreadFactory { runnable ->
+            Thread(runnable, "warkop-download-io").apply { isDaemon = true }
+        },
+        ThreadPoolExecutor.AbortPolicy()
+    )
+    private val downloadSessions = ConcurrentHashMap<String, BlobDownloadSession>()
+    private val downloadStartTimesMs = ConcurrentHashMap<String, ArrayDeque<Long>>()
 
     var maxWarmWebViews: Int = DEFAULT_MAX_WARM_WEBVIEWS
         set(value) {
@@ -63,8 +116,16 @@ class MuseWebViewManager {
 
     /** Active-group members are evicted only after non-members. */
     var protectedAccountIds: Set<String> = emptySet()
+        set(value) {
+            field = value
+            trimWarmWebViews()
+        }
     /** Accounts in a live turn/call/foreground must never be evicted. */
     var pinnedAccountIds: Set<String> = emptySet()
+        set(value) {
+            field = value
+            trimWarmWebViews()
+        }
 
     fun setAccountEventCallbacks(
         accountId: String,
@@ -81,8 +142,18 @@ class MuseWebViewManager {
         scheduledTasksCallbacks[accountId] = onScheduledTasksUpdated
     }
 
+    /** Drop account-scoped event callbacks (account deleted/reset). */
+    fun clearAccountEventCallbacks(accountId: String) {
+        identityCallbacks.remove(accountId)
+        sessionStatusCallbacks.remove(accountId)
+        incomingMessageCallbacks.remove(accountId)
+        approvalsCallbacks.remove(accountId)
+        scheduledTasksCallbacks.remove(accountId)
+    }
+
     fun triggerWebAction(accountId: String, testId: String): Boolean {
         val webView = cachedWebViews[accountId] ?: return false
+        if (!MuseSecurityPolicy.isTrustedMuseUrl(webView.url)) return false
         val safeId = JSONObject.quote(testId)
         webView.post {
             webView.evaluateJavascript(
@@ -96,26 +167,99 @@ class MuseWebViewManager {
     val isMultiProfileSupported: Boolean
         get() = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
 
+    /** True when each account really gets an isolated cookie/storage profile. */
+    val isProfileIsolationSupported: Boolean
+        get() = isMultiProfileSupported
+
+    val profileIsolationState: ProfileIsolationState
+        get() = if (isMultiProfileSupported) {
+            ProfileIsolationState.ISOLATED
+        } else {
+            ProfileIsolationState.SHARED_FALLBACK
+        }
+
+    /**
+     * Whether [accountId] may run at the same time as other accounts
+     * (group room, call, background dispatch). Always true with isolated
+     * profiles; in the shared fallback only the account that claimed the
+     * shared session may run, everyone else would share its login.
+     */
+    fun canRunAccountConcurrently(accountId: String): Boolean =
+        isMultiProfileSupported || fallbackActiveAccountId == accountId
+
+    /**
+     * Claim the shared fallback session for [accountId]. Returns false when
+     * another account already owns it; the UI should then warn/block instead
+     * of silently mixing logins. No-op (true) with isolated profiles.
+     */
+    fun claimFallbackAccount(accountId: String): Boolean {
+        if (isMultiProfileSupported) return true
+        val current = fallbackActiveAccountId
+        if (current == null || current == accountId) {
+            fallbackActiveAccountId = accountId
+            return true
+        }
+        return false
+    }
+
+    /** Release the shared fallback claim (e.g. after an explicit shared reset). */
+    fun releaseFallbackAccount(accountId: String) {
+        if (fallbackActiveAccountId == accountId) fallbackActiveAccountId = null
+    }
+
+    /** Accounts whose renderer died and have not been recreated yet. */
+    val rendererGoneAccountIds: Set<String>
+        get() = rendererGoneAccountIdSet.toSet()
+
+    fun lastRendererGoneAtMs(accountId: String): Long? = lastRendererGoneAtMs[accountId]
+
+    /** Warm WebViews above the configured cap because every candidate was pinned. */
+    val warmOverflowCount: Int
+        get() = (cachedWebViews.size - maxWarmWebViews).coerceAtLeast(0)
+
+    val isWarmLimitExceeded: Boolean
+        get() = warmOverflowCount > 0
+
     val warmAccountIds: Set<String>
         get() = cachedWebViews.keys.toSet()
 
     val warmCount: Int
         get() = cachedWebViews.size
 
+    /**
+     * Accounts that hold cookies for muse.ai itself (not just any cookie).
+     * This is a hint that a session may exist, not proof of login. In the
+     * shared fallback only the claimed account can be reported; reporting
+     * every account would pretend the shared session belongs to all of them.
+     */
     fun accountsWithCookies(accountIds: List<String>): Set<String> {
-        if (!isMultiProfileSupported) return emptySet()
+        if (!isMultiProfileSupported) {
+            val owner = fallbackActiveAccountId ?: return emptySet()
+            if (owner !in accountIds) return emptySet()
+            val hasMuseCookie = runCatching {
+                !CookieManager.getInstance().getCookie("https://muse.ai").isNullOrBlank()
+            }.getOrDefault(false)
+            return if (hasMuseCookie) setOf(owner) else emptySet()
+        }
         val store = ProfileStore.getInstance()
         return buildSet {
             accountIds.forEach { id ->
-                val hasCookie = runCatching {
-                    store.getProfile(id)?.cookieManager?.hasCookies() == true
+                val hasMuseCookie = runCatching {
+                    val cookies = store.getProfile(id)?.cookieManager
+                    !cookies?.getCookie("https://muse.ai").isNullOrBlank() ||
+                        !cookies?.getCookie("https://www.muse.ai").isNullOrBlank()
                 }.getOrDefault(false)
-                if (hasCookie) add(id)
+                if (hasMuseCookie) add(id)
             }
         }
     }
 
+    /** Alias with honest semantics; see [accountsWithCookies]. */
+    fun accountsWithMuseCookies(accountIds: List<String>): Set<String> =
+        accountsWithCookies(accountIds)
+
     @SuppressLint("SetJavaScriptEnabled")
+    @Suppress("DEPRECATION")
     fun getOrCreateWebView(
         context: Context,
         account: MuseAccount,
@@ -131,12 +275,23 @@ class MuseWebViewManager {
         onPermissionRequest: (PermissionRequest) -> Unit = { it.deny() },
         forBackground: Boolean = false
     ): WebView {
-        progressCallbacks[account.id] = onProgressChanged
-        usageCallbacks[account.id] = onUsageCaptured
-        syncFailedCallbacks[account.id] = onUsageSyncFailed
-        rendererGoneCallbacks[account.id] = onRendererGone
-        pageErrorCallbacks[account.id] = onPageError
-        permissionCallbacks[account.id] = onPermissionRequest
+        // Background preparation must not overwrite the foreground page's
+        // callbacks (progress/usage/error/renderer/permission/file chooser).
+        val registerCallbacks = !forBackground || account.id !in progressCallbacks
+        if (registerCallbacks) {
+            progressCallbacks[account.id] = onProgressChanged
+            usageCallbacks[account.id] = onUsageCaptured
+            syncFailedCallbacks[account.id] = onUsageSyncFailed
+            rendererGoneCallbacks[account.id] = onRendererGone
+            pageErrorCallbacks[account.id] = onPageError
+            permissionCallbacks[account.id] = onPermissionRequest
+            fileChooserCallbacks[account.id] = onShowFileChooser
+        }
+        if (!forBackground) {
+            foregroundAccountId = account.id
+            if (!isMultiProfileSupported) fallbackActiveAccountId = account.id
+        }
+        rendererGoneAccountIdSet.remove(account.id)
 
         cachedWebViews[account.id]?.let { existing ->
             if (!forBackground) {
@@ -158,7 +313,7 @@ class MuseWebViewManager {
                 nudgeWebViewPaint(existing)
                 if (existing.url.isNullOrBlank() || existing.url == "about:blank") {
                     existing.loadUrl(getSavedOrDefaultUrl(context, account))
-                } else if (!forBackground) {
+                } else if (!forBackground && MuseSecurityPolicy.isTrustedMuseUrl(existing.url)) {
                     existing.evaluateJavascript("window.__museSyncUsageNow && window.__museSyncUsageNow(false)", null)
                 }
             }
@@ -205,8 +360,14 @@ class MuseWebViewManager {
                 domStorageEnabled = true
                 databaseEnabled = true
                 cacheMode = WebSettings.LOAD_DEFAULT
-                allowFileAccess = true
-                allowContentAccess = true
+                // The file chooser hands the page a picked File; it does not
+                // need file/content URL access. Keep both off so a hostile
+                // page cannot reach local files or content providers.
+                allowFileAccess = false
+                allowContentAccess = false
+                allowFileAccessFromFileURLs = false
+                allowUniversalAccessFromFileURLs = false
+                safeBrowsingEnabled = true
                 mediaPlaybackRequiresUserGesture = false
                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 useWideViewPort = true
@@ -217,7 +378,7 @@ class MuseWebViewManager {
                 displayZoomControls = false
             }
 
-            addJavascriptInterface(MuseUsageBridge(context.applicationContext, account.id), "MuseContainerBridge")
+            installBridge(this, context.applicationContext, account.id)
 
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(
@@ -225,27 +386,36 @@ class MuseWebViewManager {
                     request: WebResourceRequest?
                 ): Boolean {
                     val uri = request?.url ?: return false
-                    val scheme = uri.scheme?.lowercase() ?: return false
-                    if (scheme == "https" || scheme == "http") {
-                        return false
+                    if (request.isForMainFrame != true) {
+                        // Subframes (captcha/auth embeds) may load http(s)/
+                        // blob/data, but never local or intent schemes. The
+                        // bridge is origin-restricted regardless of frames.
+                        val subScheme = uri.scheme?.lowercase()
+                        return subScheme !in setOf("https", "http", "about", "blob", "data")
                     }
-                    if (scheme in setOf("tel", "mailto", "sms", "geo", "market")) {
-                        runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, uri))
-                        }.onFailure {
-                            Toast.makeText(context, "Tidak ada aplikasi untuk membuka tautan ini", Toast.LENGTH_SHORT).show()
-                        }
-                    } else {
-                        Toast.makeText(context, "Tautan skema $scheme diblokir demi keamanan", Toast.LENGTH_SHORT).show()
+                    return handleMainFrameNavigation(context, account.id, view, request)
+                }
+
+                override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                    super.onPageStarted(view, url, favicon)
+                    updateTrustedMuseState(account.id, url)
+                }
+
+                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                    super.doUpdateVisitedHistory(view, url, isReload)
+                    updateTrustedMuseState(account.id, url)
+                    if (MuseSecurityPolicy.isTrustedMuseUrl(url)) {
+                        saveLastMuseUrl(context, account.id, url)
                     }
-                    return true
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
-                    if (view != null && url?.contains("muse.ai", ignoreCase = true) == true) {
+                    updateTrustedMuseState(account.id, url)
+                    if (view != null && MuseSecurityPolicy.isTrustedMuseUrl(url)) {
+                        rendererGoneAccountIdSet.remove(account.id)
                         saveLastMuseUrl(context, account.id, url)
-                        view.evaluateJavascript(USAGE_OBSERVER_JS, null)
+                        view.evaluateJavascript(bridgeShimJs() + USAGE_OBSERVER_JS, null)
                     }
                 }
 
@@ -266,8 +436,15 @@ class MuseWebViewManager {
                     view: WebView?,
                     detail: RenderProcessGoneDetail?
                 ): Boolean {
-                    destroyWebView(account.id, clearCache = false)
-                    rendererGoneCallbacks[account.id]?.invoke()
+                    // Capture the callback BEFORE destroying: destroyWebView
+                    // clears every callback map, so reading it afterwards
+                    // (the 1.7.0 bug) meant the UI was never told and the
+                    // account stayed blank. Invoke exactly once.
+                    val callback = rendererGoneCallbacks[account.id]
+                    rendererGoneAccountIdSet.add(account.id)
+                    lastRendererGoneAtMs[account.id] = System.currentTimeMillis()
+                    destroyWebView(account.id, clearCache = false, rendererGone = true)
+                    callback?.invoke()
                     return true
                 }
             }
@@ -283,16 +460,38 @@ class MuseWebViewManager {
 
                 override fun onPermissionRequest(request: PermissionRequest?) {
                     if (request == null) return
-                    val host = request.origin?.host?.lowercase().orEmpty()
-                    if (host == "muse.ai" || host.endsWith(".muse.ai")) {
-                        permissionCallbacks[account.id]?.invoke(request)
-                    } else {
+                    val supported = setOf(
+                        PermissionRequest.RESOURCE_VIDEO_CAPTURE,
+                        PermissionRequest.RESOURCE_AUDIO_CAPTURE
+                    )
+                    val resources = request.resources?.toSet().orEmpty()
+                    val isForegroundOrPinned = account.id == foregroundAccountId ||
+                        account.id in pinnedAccountIds
+                    if (!MuseSecurityPolicy.isTrustedMuseUri(request.origin) ||
+                        resources.isEmpty() ||
+                        resources.none { it in supported } ||
+                        !isForegroundOrPinned
+                    ) {
                         request.deny()
+                        return
                     }
+                    val callback = permissionCallbacks[account.id]
+                    if (callback == null) {
+                        request.deny()
+                        return
+                    }
+                    pendingPermissionRequests[account.id] = request
+                    callback.invoke(request)
                 }
 
                 override fun onPermissionRequestCanceled(request: PermissionRequest?) {
                     super.onPermissionRequestCanceled(request)
+                    if (pendingPermissionRequests[account.id] === request) {
+                        pendingPermissionRequests.remove(account.id)
+                    }
+                    // Let the UI drop its own pending request instead of
+                    // granting a stale one after the Android prompt.
+                    onPermissionRequestCanceledCallback?.invoke(account.id)
                 }
 
                 override fun onShowFileChooser(
@@ -303,11 +502,33 @@ class MuseWebViewManager {
                     if (filePathCallback == null || fileChooserParams == null) {
                         return false
                     }
-                    return onShowFileChooser(filePathCallback, fileChooserParams)
+                    // Uploads only from an exact trusted Muse page, and via
+                    // the latest registered callback (not the closure from
+                    // whichever call created the WebView first).
+                    if (!MuseSecurityPolicy.isTrustedMuseUrl(webView?.url)) {
+                        filePathCallback.onReceiveValue(null)
+                        return true
+                    }
+                    val callback = fileChooserCallbacks[account.id]
+                    if (callback == null) {
+                        filePathCallback.onReceiveValue(null)
+                        return true
+                    }
+                    return callback.invoke(filePathCallback, fileChooserParams)
                 }
             }
 
             setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
+                // Downloads only when the visible page is exact trusted
+                // Muse; auth/connector/attacker pages get nothing.
+                if (!MuseSecurityPolicy.isTrustedMuseUrl(this.url)) {
+                    Toast.makeText(
+                        context,
+                        "Unduhan hanya diizinkan dari muse.ai",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    return@setDownloadListener
+                }
                 enqueueDownload(
                     context = context,
                     webView = this,
@@ -342,6 +563,283 @@ class MuseWebViewManager {
         profile.cookieManager.setAcceptThirdPartyCookies(webView, true)
     }
 
+    private fun updateTrustedMuseState(accountId: String, url: String?) {
+        if (MuseSecurityPolicy.isTrustedMuseUrl(url)) {
+            trustedMuseAccounts.add(accountId)
+        } else {
+            trustedMuseAccounts.remove(accountId)
+        }
+    }
+
+    private fun openExternal(context: Context, uri: Uri) {
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+        }.onFailure {
+            Toast.makeText(context, "Tidak ada aplikasi untuk membuka tautan ini", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /**
+     * Main-frame navigation policy. Exact Muse HTTPS stays inside; known
+     * login hosts and redirect/programmatic auth-or-connector chains stay
+     * inside but contained (no bridge, observer, permission, chooser, or
+     * download — those all re-check the exact origin). A user-tapped link
+     * to any other site opens in the external browser. Dangerous schemes
+     * and userinfo tricks are blocked.
+     */
+    private fun handleMainFrameNavigation(
+        context: Context,
+        accountId: String,
+        view: WebView?,
+        request: WebResourceRequest
+    ): Boolean {
+        val uri = request.url ?: return true
+        val scheme = uri.scheme?.lowercase().orEmpty()
+
+        if (!uri.userInfo.isNullOrEmpty()) {
+            Toast.makeText(context, "Tautan dengan kredensial tersembunyi diblokir", Toast.LENGTH_SHORT).show()
+            return true
+        }
+
+        when (scheme) {
+            "https" -> {
+                if (MuseSecurityPolicy.isTrustedMuseUri(uri)) return false
+                if (MuseSecurityPolicy.isKnownAuthUri(uri)) return false
+                val currentUrl = view?.url
+                val fromTrustedOrAuth = MuseSecurityPolicy.isTrustedMuseUrl(currentUrl) ||
+                    MuseSecurityPolicy.isKnownAuthUri(
+                        runCatching { Uri.parse(currentUrl.orEmpty()) }.getOrNull()
+                    )
+                // Server redirects and script-driven hops of an auth or
+                // connector flow that started on Muse: render contained.
+                if (request.isRedirect || (!request.hasGesture() && fromTrustedOrAuth)) {
+                    return false
+                }
+                openExternal(context, uri)
+                return true
+            }
+            "http" -> {
+                if (MuseSecurityPolicy.isMuseHost(uri.host)) {
+                    // Never load Muse over plaintext; upgrade in place.
+                    val upgraded = uri.buildUpon().scheme("https").build()
+                    view?.loadUrl(upgraded.toString())
+                    return true
+                }
+                if (request.hasGesture()) openExternal(context, uri)
+                return true
+            }
+            "about" -> return uri.toString() != "about:blank"
+            "blob" -> {
+                // Blob previews minted by a Muse page only:
+                // blob:https://muse.ai/<uuid>
+                val inner = uri.toString().removePrefix("blob:")
+                return !MuseSecurityPolicy.isTrustedMuseUrl(inner)
+            }
+            "tel", "mailto", "sms", "geo", "market" -> {
+                openExternal(context, uri)
+                return true
+            }
+            else -> {
+                Toast.makeText(
+                    context,
+                    "Tautan skema $scheme diblokir demi keamanan",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return true
+            }
+        }
+    }
+
+    private val isWebMessageBridgeSupported: Boolean
+        get() = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+
+    /**
+     * Install the JS bridge. Preferred path: AndroidX WebKit
+     * addWebMessageListener with exact origin rules, so the native object
+     * simply does not exist on non-Muse origins; every message is still
+     * re-validated against its source origin and must come from the main
+     * frame. Fallback for very old WebViews: a classic JavascriptInterface
+     * whose every entry point re-checks that the account's main frame is
+     * currently on a trusted Muse page.
+     */
+    private fun installBridge(webView: WebView, appContext: Context, accountId: String) {
+        if (isWebMessageBridgeSupported) {
+            val installed = runCatching {
+                WebViewCompat.addWebMessageListener(
+                    webView,
+                    NATIVE_BRIDGE_NAME,
+                    MuseSecurityPolicy.TRUSTED_ORIGIN_RULES
+                ) { _, message, sourceOrigin, isMainFrame, _ ->
+                    if (!isMainFrame) return@addWebMessageListener
+                    if (!MuseSecurityPolicy.isTrustedMuseUri(sourceOrigin)) {
+                        return@addWebMessageListener
+                    }
+                    if (message.type != WebMessageCompat.TYPE_STRING) {
+                        return@addWebMessageListener
+                    }
+                    val data = message.data ?: return@addWebMessageListener
+                    if (data.length > MAX_BRIDGE_MESSAGE_CHARS) return@addWebMessageListener
+                    val envelope = runCatching { JSONObject(data) }.getOrNull()
+                        ?: return@addWebMessageListener
+                    val type = envelope.optString("type", "")
+                    val args = envelope.optJSONArray("args") ?: JSONArray()
+                    handleBridgeMessage(appContext, accountId, type, args)
+                }
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                    WebViewCompat.addDocumentStartJavaScript(
+                        webView,
+                        BRIDGE_SHIM_JS,
+                        MuseSecurityPolicy.TRUSTED_ORIGIN_RULES
+                    )
+                }
+            }.isSuccess
+            if (installed) return
+        }
+        webView.addJavascriptInterface(
+            MuseUsageBridge(appContext, accountId),
+            "MuseContainerBridge"
+        )
+    }
+
+    /** Shim is only needed (and only injected) on the WebMessage path. */
+    private fun bridgeShimJs(): String =
+        if (isWebMessageBridgeSupported) BRIDGE_SHIM_JS else ""
+
+    /**
+     * Single dispatch for every bridge call, reached only after origin
+     * validation. Argument sizes are capped here so a compromised Muse
+     * page (XSS) still cannot flood native code or storage.
+     */
+    private fun handleBridgeMessage(
+        appContext: Context,
+        accountId: String,
+        type: String,
+        args: JSONArray
+    ) {
+        fun str(index: Int, maxChars: Int): String =
+            args.optString(index, "").take(maxChars)
+        when (type) {
+            "onUrlChanged" -> saveLastMuseUrl(appContext, accountId, str(0, 4096))
+            "onConnectorComplete" -> {
+                val reason = str(0, 64)
+                returnToMuseChat(appContext, accountId, showToast = reason == "connected")
+            }
+            "onBlobDownloadStart" -> startBlobDownloadSession(
+                appContext = appContext,
+                accountId = accountId,
+                sessionId = str(0, 64),
+                suggestedFileName = str(1, 512),
+                mimeType = str(2, 256),
+                totalBytes = args.optLong(3, -1L)
+            )
+            "onBlobDownloadChunk" -> appendBlobDownloadChunk(
+                accountId = accountId,
+                sessionId = str(0, 64),
+                index = args.optInt(1, -1),
+                totalChunks = args.optInt(2, -1),
+                base64Chunk = args.optString(3, "")
+            )
+            "onBlobDownloadFinish" -> finishBlobDownloadSession(str(0, 64))
+            "onBlobDownloadAbort" -> abortBlobDownloadSession(str(0, 64), notify = false)
+            "onBlobDownloadData" -> saveDataUrlAsync(
+                appContext = appContext,
+                accountId = accountId,
+                dataUrl = args.optString(0, ""),
+                suggestedFileName = str(1, 512),
+                fallbackMimeType = str(2, 256)
+            )
+            "onBlobDownloadFailed" -> {
+                val reason = str(0, 200)
+                mainHandler.post {
+                    Toast.makeText(
+                        appContext,
+                        reason.ifBlank { "Gagal mengunduh file dari Muse" },
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+            "onUsageParsed" -> {
+                val jsonPayload = args.optString(0, "")
+                if (jsonPayload.length > MAX_BRIDGE_JSON_CHARS) return
+                val parsed = runCatching {
+                    val obj = JSONObject(jsonPayload)
+                    MuseUsageQuota(
+                        planName = obj.optString("planName", "").trim().take(120),
+                        weeklyUsedPercent = if (obj.has("weeklyUsedPercent") && !obj.isNull("weeklyUsedPercent")) {
+                            obj.optInt("weeklyUsedPercent").coerceIn(0, 100)
+                        } else {
+                            null
+                        },
+                        weeklyResetText = obj.optString("weeklyResetText", "").trim().take(120),
+                        additionalUsedPercent = if (obj.has("additionalUsedPercent") && !obj.isNull("additionalUsedPercent")) {
+                            obj.optInt("additionalUsedPercent").coerceIn(0, 100)
+                        } else {
+                            null
+                        },
+                        additionalLeftText = obj.optString("additionalLeftText", "").trim().take(120),
+                        additionalPermanent = obj.optBoolean("additionalPermanent", false),
+                        syncedAtEpochMs = System.currentTimeMillis()
+                    )
+                }.getOrNull() ?: return
+                if (parsed.weeklyUsedPercent == null && parsed.additionalUsedPercent == null) return
+                val isManual = args.optBoolean(1, false)
+                mainHandler.post { usageCallbacks[accountId]?.invoke(parsed, isManual) }
+            }
+            "onSyncFailed" -> mainHandler.post { syncFailedCallbacks[accountId]?.invoke() }
+            "onIdentityDetected" -> {
+                val clean = str(0, 200).trim()
+                if (clean.isNotEmpty()) {
+                    mainHandler.post { identityCallbacks[accountId]?.invoke(clean) }
+                }
+            }
+            "onSessionStatus" -> {
+                val cleanState = str(0, 200).trim().takeIf { it.isNotEmpty() }
+                val cleanName = str(1, 200).trim().takeIf { it.isNotEmpty() }
+                val expired = args.optBoolean(2, false)
+                mainHandler.post {
+                    sessionStatusCallbacks[accountId]?.invoke(cleanState, cleanName, expired)
+                }
+            }
+            "onIncomingMessage" -> {
+                val clean = str(0, 1000).trim()
+                mainHandler.post { incomingMessageCallbacks[accountId]?.invoke(clean) }
+            }
+            "onApprovalsUpdated" -> {
+                val count = args.optInt(0, 0).coerceIn(0, 10_000)
+                mainHandler.post { approvalsCallbacks[accountId]?.invoke(count) }
+            }
+            "onScheduledTasksUpdated" -> {
+                val tasksJson = args.optString(0, "")
+                if (tasksJson.length > MAX_BRIDGE_JSON_CHARS) return
+                val list = runCatching {
+                    val arr = JSONArray(tasksJson)
+                    buildList {
+                        for (i in 0 until minOf(arr.length(), 100)) {
+                            val item = arr.optString(i, "").trim().take(500)
+                            if (item.isNotEmpty()) add(item)
+                        }
+                    }
+                }.getOrDefault(emptyList())
+                mainHandler.post { scheduledTasksCallbacks[accountId]?.invoke(list) }
+            }
+            else -> Unit // Unknown bridge call: ignore.
+        }
+    }
+
+    /** Rate limit shared by blob/data/HTTPS download starts per account. */
+    private fun tryAcquireDownloadSlot(accountId: String): Boolean {
+        val now = System.currentTimeMillis()
+        val starts = downloadStartTimesMs.getOrPut(accountId) { ArrayDeque() }
+        synchronized(starts) {
+            while (starts.isNotEmpty() && now - starts.first() > DOWNLOAD_RATE_WINDOW_MS) {
+                starts.removeFirst()
+            }
+            if (starts.size >= MAX_DOWNLOAD_STARTS_PER_WINDOW) return false
+            starts.addLast(now)
+            return true
+        }
+    }
+
     private fun enqueueDownload(
         context: Context,
         webView: WebView,
@@ -351,10 +849,18 @@ class MuseWebViewManager {
         contentDisposition: String,
         mimeType: String
     ) {
-        val uri = Uri.parse(url)
+        // Caller (download listener) already verified the visible page is
+        // exact trusted Muse. Re-check here so no other path can skip it.
+        if (!MuseSecurityPolicy.isTrustedMuseUrl(webView.url)) return
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return
         val scheme = uri.scheme?.lowercase()
 
         if (scheme == "blob") {
+            val inner = url.removePrefix("blob:")
+            if (!MuseSecurityPolicy.isTrustedMuseUrl(inner)) {
+                Toast.makeText(context, "Unduhan blob dari asal tidak dikenal diblokir", Toast.LENGTH_SHORT).show()
+                return
+            }
             fetchBlobDownload(
                 context = context,
                 webView = webView,
@@ -369,6 +875,7 @@ class MuseWebViewManager {
             val suggested = URLUtil.guessFileName(url, contentDisposition, mimeType)
             saveDataUrlAsync(
                 appContext = context.applicationContext,
+                accountId = profileId,
                 dataUrl = url,
                 suggestedFileName = suggested,
                 fallbackMimeType = mimeType
@@ -376,7 +883,12 @@ class MuseWebViewManager {
             return
         }
 
-        if (scheme != "https" && scheme != "http") {
+        if (scheme == "http") {
+            // No plaintext downgrade for file downloads.
+            Toast.makeText(context, "Unduhan HTTP diblokir; gunakan tautan HTTPS", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (scheme != "https" || !uri.userInfo.isNullOrEmpty()) {
             Toast.makeText(
                 context,
                 "Unduhan skema $scheme belum didukung langsung.",
@@ -385,19 +897,39 @@ class MuseWebViewManager {
             return
         }
 
+        if (!tryAcquireDownloadSlot(profileId)) {
+            Toast.makeText(context, "Terlalu banyak unduhan; tunggu sebentar", Toast.LENGTH_SHORT).show()
+            return
+        }
+
         runCatching {
-            val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
-            val cookie = if (isMultiProfileSupported) {
-                runCatching { ProfileStore.getInstance().getProfile(profileId) }
-                    .getOrNull()
-                    ?.cookieManager
-                    ?.getCookie(url)
+            val guessed = URLUtil.guessFileName(url, contentDisposition, mimeType)
+            val fileName = resolveSafeDownloadFileName(guessed, mimeType)
+                ?: run {
+                    Toast.makeText(
+                        context,
+                        "Jenis file ini diblokir demi keamanan",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    return
+                }
+            // Cookies are only ever attached for exact Muse hosts, never
+            // leaked to a CDN or third-party download host.
+            val cookie = if (MuseSecurityPolicy.isTrustedMuseUri(uri)) {
+                if (isMultiProfileSupported) {
+                    runCatching { ProfileStore.getInstance().getProfile(profileId) }
+                        .getOrNull()
+                        ?.cookieManager
+                        ?.getCookie(url)
+                } else {
+                    CookieManager.getInstance().getCookie(url)
+                }
             } else {
-                CookieManager.getInstance().getCookie(url)
+                null
             }
 
             val request = DownloadManager.Request(uri).apply {
-                setMimeType(mimeType)
+                setMimeType(MuseSecurityPolicy.normalizedMimeType(mimeType).ifBlank { null })
                 if (!cookie.isNullOrBlank()) {
                     addRequestHeader("Cookie", cookie)
                 }
@@ -434,8 +966,12 @@ class MuseWebViewManager {
         val qUrl = JSONObject.quote(blobUrl)
         val qName = JSONObject.quote(guessed)
         val qMime = JSONObject.quote(mimeType)
-        val script = """
+        // The blob is streamed to native code in bounded base64 chunks
+        // (256 KiB raw each) after a size check, instead of one giant
+        // data-URL string that could OOM the renderer or the app.
+        val script = bridgeShimJs() + """
             (async function() {
+              var sessionId = 'dl' + Date.now().toString(36) + Math.random().toString(36).slice(2, 12);
               try {
                 var targetUrl = $qUrl;
                 var cachedEntry = window.__museBlobCache && window.__museBlobCache[targetUrl];
@@ -447,82 +983,388 @@ class MuseWebViewManager {
                 }
                 var preferredName = (window.__museBlobNames && window.__museBlobNames[targetUrl]) || $qName || '';
                 var resolvedMime = (blob && blob.type) || $qMime || 'application/octet-stream';
-                var reader = new FileReader();
-                reader.onloadend = function() {
-                  if (window.MuseContainerBridge && window.MuseContainerBridge.onBlobDownloadData) {
-                    window.MuseContainerBridge.onBlobDownloadData(
-                      String(reader.result || ''),
-                      String(preferredName || ''),
-                      String(resolvedMime || '')
-                    );
-                  }
-                };
-                reader.onerror = function() {
-                  if (window.MuseContainerBridge && window.MuseContainerBridge.onBlobDownloadFailed) {
-                    window.MuseContainerBridge.onBlobDownloadFailed('Gagal membaca data file');
-                  }
-                };
-                reader.readAsDataURL(blob);
-              } catch (e) {
-                if (window.MuseContainerBridge && window.MuseContainerBridge.onBlobDownloadFailed) {
-                  window.MuseContainerBridge.onBlobDownloadFailed(String((e && e.message) || e || 'error'));
+                if (!window.MuseContainerBridge || !window.MuseContainerBridge.onBlobDownloadStart) {
+                  throw new Error('Bridge unduhan tidak tersedia');
                 }
+                if (blob.size > $MAX_DOWNLOAD_BYTES) {
+                  window.MuseContainerBridge.onBlobDownloadFailed(
+                    'File melebihi batas ' + Math.round($MAX_DOWNLOAD_BYTES / 1048576) + ' MB');
+                  return;
+                }
+                window.MuseContainerBridge.onBlobDownloadStart(
+                  sessionId, String(preferredName || ''), String(resolvedMime || ''), blob.size);
+                var buffer = await blob.arrayBuffer();
+                var bytes = new Uint8Array(buffer);
+                var chunkSize = $BLOB_CHUNK_RAW_BYTES;
+                var totalChunks = Math.max(1, Math.ceil(bytes.length / chunkSize));
+                for (var index = 0; index < totalChunks; index++) {
+                  var slice = bytes.subarray(index * chunkSize, Math.min(bytes.length, (index + 1) * chunkSize));
+                  var binary = '';
+                  for (var offset = 0; offset < slice.length; offset += 32768) {
+                    binary += String.fromCharCode.apply(
+                      null, slice.subarray(offset, Math.min(slice.length, offset + 32768)));
+                  }
+                  window.MuseContainerBridge.onBlobDownloadChunk(
+                    sessionId, index, totalChunks, btoa(binary));
+                  await new Promise(function(resolve) { setTimeout(resolve, 0); });
+                }
+                window.MuseContainerBridge.onBlobDownloadFinish(sessionId);
+              } catch (e) {
+                try {
+                  if (window.MuseContainerBridge && window.MuseContainerBridge.onBlobDownloadAbort) {
+                    window.MuseContainerBridge.onBlobDownloadAbort(sessionId);
+                  }
+                  if (window.MuseContainerBridge && window.MuseContainerBridge.onBlobDownloadFailed) {
+                    window.MuseContainerBridge.onBlobDownloadFailed(
+                      String((e && e.message) || e || 'error'));
+                  }
+                } catch (ignored) {}
               }
             })();
         """.trimIndent()
         webView.post {
-            webView.evaluateJavascript(script, null)
+            if (MuseSecurityPolicy.isTrustedMuseUrl(webView.url)) {
+                webView.evaluateJavascript(script, null)
+            }
         }
+    }
+
+    private class BlobDownloadSession(
+        val appContext: Context,
+        val accountId: String,
+        val sessionId: String,
+        val fileName: String,
+        val mimeType: String,
+        val totalBytes: Long,
+        val tempFile: File
+    ) {
+        var expectedIndex: Int = 0
+        var acceptedBytes: Long = 0L
+        var writtenBytes: Long = 0L
+        var output: BufferedOutputStream? = null
+        @Volatile var failed: Boolean = false
+        @Volatile var lastActivityMs: Long = System.currentTimeMillis()
+    }
+
+    private fun downloadTempDir(appContext: Context): File =
+        File(appContext.cacheDir, "muse-downloads").apply { mkdirs() }
+
+    private fun cleanupStaleDownloadSessions() {
+        val now = System.currentTimeMillis()
+        downloadSessions.values
+            .filter { now - it.lastActivityMs > DOWNLOAD_SESSION_TIMEOUT_MS }
+            .forEach { abortBlobDownloadSession(it.sessionId, notify = false) }
+    }
+
+    private fun startBlobDownloadSession(
+        appContext: Context,
+        accountId: String,
+        sessionId: String,
+        suggestedFileName: String,
+        mimeType: String,
+        totalBytes: Long
+    ) {
+        cleanupStaleDownloadSessions()
+        fun reject(message: String) {
+            mainHandler.post { Toast.makeText(appContext, message, Toast.LENGTH_SHORT).show() }
+        }
+        if (!SESSION_ID_REGEX.matches(sessionId)) return
+        if (totalBytes <= 0L || totalBytes > MAX_DOWNLOAD_BYTES) {
+            reject("Ukuran file tidak valid atau melebihi batas 50 MB")
+            return
+        }
+        val fileName = resolveSafeDownloadFileName(suggestedFileName, mimeType)
+        if (fileName == null) {
+            reject("Jenis file ini diblokir demi keamanan")
+            return
+        }
+        if (downloadSessions.size >= MAX_CONCURRENT_DOWNLOADS ||
+            downloadSessions.values.count { it.accountId == accountId } >= MAX_CONCURRENT_DOWNLOADS_PER_ACCOUNT
+        ) {
+            reject("Unduhan lain masih berjalan; tunggu sebentar")
+            return
+        }
+        if (!tryAcquireDownloadSlot(accountId)) {
+            reject("Terlalu banyak unduhan; tunggu sebentar")
+            return
+        }
+        downloadAppContext = appContext
+        val session = BlobDownloadSession(
+            appContext = appContext,
+            accountId = accountId,
+            sessionId = sessionId,
+            fileName = fileName,
+            mimeType = MuseSecurityPolicy.normalizedMimeType(mimeType)
+                .ifBlank { "application/octet-stream" },
+            totalBytes = totalBytes,
+            tempFile = File(downloadTempDir(appContext), "$sessionId.part")
+        )
+        if (downloadSessions.putIfAbsent(sessionId, session) != null) return
+        try {
+            downloadExecutor.execute {
+                runCatching {
+                    session.tempFile.delete()
+                    session.output = BufferedOutputStream(FileOutputStream(session.tempFile))
+                }.onFailure { session.failed = true }
+            }
+        } catch (e: RejectedExecutionException) {
+            downloadSessions.remove(sessionId)
+            reject("Antrean unduhan penuh; coba lagi")
+        }
+    }
+
+    private fun appendBlobDownloadChunk(
+        accountId: String,
+        sessionId: String,
+        index: Int,
+        totalChunks: Int,
+        base64Chunk: String
+    ) {
+        val session = downloadSessions[sessionId] ?: return
+        if (session.accountId != accountId || session.failed) return
+        if (base64Chunk.length > MAX_BLOB_CHUNK_BASE64_CHARS ||
+            totalChunks <= 0 || totalChunks > MAX_BLOB_CHUNKS
+        ) {
+            abortBlobDownloadSession(sessionId, notify = true)
+            return
+        }
+        synchronized(session) {
+            if (index != session.expectedIndex) {
+                abortBlobDownloadSession(sessionId, notify = true)
+                return
+            }
+            val estimatedBytes = base64Chunk.length.toLong() * 3L / 4L
+            if (session.acceptedBytes + estimatedBytes > session.totalBytes + BLOB_CHUNK_RAW_BYTES ||
+                session.acceptedBytes + estimatedBytes > MAX_DOWNLOAD_BYTES
+            ) {
+                abortBlobDownloadSession(sessionId, notify = true)
+                return
+            }
+            session.expectedIndex += 1
+            session.acceptedBytes += estimatedBytes
+            session.lastActivityMs = System.currentTimeMillis()
+        }
+        try {
+            downloadExecutor.execute {
+                if (session.failed) return@execute
+                runCatching {
+                    val bytes = Base64.decode(base64Chunk, Base64.DEFAULT)
+                    val out = session.output ?: error("Sesi unduhan belum siap")
+                    out.write(bytes)
+                    session.writtenBytes += bytes.size
+                    if (session.writtenBytes > session.totalBytes) {
+                        error("Data unduhan melebihi ukuran yang dinyatakan")
+                    }
+                }.onFailure { session.failed = true }
+            }
+        } catch (e: RejectedExecutionException) {
+            abortBlobDownloadSession(sessionId, notify = true)
+        }
+    }
+
+    private fun finishBlobDownloadSession(sessionId: String) {
+        val session = downloadSessions.remove(sessionId) ?: return
+        try {
+            downloadExecutor.execute {
+                val result = runCatching {
+                    session.output?.flush()
+                    session.output?.close()
+                    session.output = null
+                    check(!session.failed) { "Unduhan gagal di tengah jalan" }
+                    check(session.writtenBytes == session.totalBytes) {
+                        "Ukuran file tidak lengkap (${session.writtenBytes}/${session.totalBytes})"
+                    }
+                    session.tempFile
+                }
+                result.onSuccess { tempFile ->
+                    saveFinishedDownload(session, tempFile)
+                }.onFailure { err ->
+                    runCatching { session.output?.close() }
+                    session.tempFile.delete()
+                    mainHandler.post {
+                        val msg = err.localizedMessage?.takeIf { it.isNotBlank() }
+                            ?: "Gagal menyimpan unduhan"
+                        Toast.makeText(session.appContext, msg, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        } catch (e: RejectedExecutionException) {
+            session.failed = true
+            runCatching { session.output?.close() }
+            session.tempFile.delete()
+        }
+    }
+
+    // Application context of the most recent download, for executor-side
+    // saving/toasts. Application context only; never an Activity.
+    @Volatile
+    private var downloadAppContext: Context? = null
+
+    private fun saveFinishedDownload(session: BlobDownloadSession, tempFile: File) {
+        val appContext = session.appContext
+        runCatching {
+            saveFileToDownloads(appContext, session.fileName, session.mimeType, tempFile)
+        }.onSuccess {
+            tempFile.delete()
+            mainHandler.post {
+                Toast.makeText(
+                    appContext,
+                    "Tersimpan di Download: ${session.fileName}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }.onFailure { err ->
+            tempFile.delete()
+            mainHandler.post {
+                val msg = err.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: "Gagal menyimpan unduhan"
+                Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun abortBlobDownloadSession(sessionId: String, notify: Boolean) {
+        val session = downloadSessions.remove(sessionId) ?: return
+        session.failed = true
+        runCatching {
+            downloadExecutor.execute {
+                runCatching { session.output?.close() }
+                session.output = null
+                session.tempFile.delete()
+            }
+        }.onFailure {
+            runCatching { session.output?.close() }
+            session.tempFile.delete()
+        }
+        if (notify) {
+            mainHandler.post {
+                downloadAppContext?.let {
+                    Toast.makeText(it, "Unduhan dibatalkan demi keamanan", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private fun abortDownloadSessionsForAccount(accountId: String) {
+        downloadSessions.values
+            .filter { it.accountId == accountId }
+            .forEach { abortBlobDownloadSession(it.sessionId, notify = false) }
     }
 
     private fun saveDataUrlAsync(
         appContext: Context,
+        accountId: String,
         dataUrl: String,
         suggestedFileName: String,
         fallbackMimeType: String
     ) {
-        Thread {
-            runCatching {
-                val commaIdx = dataUrl.indexOf(',')
-                require(commaIdx > 0) { "Format data unduhan tidak valid" }
-                val meta = dataUrl.substring(5, commaIdx) // strip "data:"
-                val payload = dataUrl.substring(commaIdx + 1)
-                val isBase64 = meta.endsWith(";base64", ignoreCase = true)
-                val extractedMime = meta.substringBefore(';').trim()
-                val mimeType = extractedMime.ifBlank { fallbackMimeType.trim() }
-                    .ifBlank { "application/octet-stream" }
+        downloadAppContext = appContext
+        // Reject oversized payloads before any decoding: base64 expands by
+        // ~4/3, so cap the string itself well below OOM territory.
+        if (dataUrl.length > MAX_DATA_URL_CHARS) {
+            mainHandler.post {
+                Toast.makeText(appContext, "File melebihi batas 50 MB", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        if (!tryAcquireDownloadSlot(accountId)) {
+            mainHandler.post {
+                Toast.makeText(appContext, "Terlalu banyak unduhan; tunggu sebentar", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        try {
+            downloadExecutor.execute {
+                var tempFile: File? = null
+                runCatching {
+                    val commaIdx = dataUrl.indexOf(',')
+                    require(commaIdx > 0) { "Format data unduhan tidak valid" }
+                    val meta = dataUrl.substring(5, commaIdx) // strip "data:"
+                    val payload = dataUrl.substring(commaIdx + 1)
+                    val isBase64 = meta.endsWith(";base64", ignoreCase = true)
+                    val extractedMime = meta.substringBefore(';').trim()
+                    val mimeType = MuseSecurityPolicy.normalizedMimeType(
+                        extractedMime.ifBlank { fallbackMimeType }
+                    ).ifBlank { "application/octet-stream" }
+                    val finalName = resolveSafeDownloadFileName(suggestedFileName, mimeType)
+                        ?: error("Jenis file ini diblokir demi keamanan")
 
-                val bytes = if (isBase64) {
-                    Base64.decode(payload, Base64.DEFAULT)
-                } else {
-                    URLDecoder.decode(payload, "UTF-8").toByteArray(Charsets.UTF_8)
-                }
-                require(bytes.isNotEmpty()) { "File kosong" }
-
-                val finalName = resolveSafeDownloadFileName(suggestedFileName, mimeType)
-                saveBytesToDownloads(appContext, finalName, mimeType, bytes)
-                mainHandler.post {
-                    Toast.makeText(appContext, "Tersimpan di Download: $finalName", Toast.LENGTH_LONG).show()
-                }
-            }.onFailure { err ->
-                mainHandler.post {
-                    val msg = err.localizedMessage?.takeIf { it.isNotBlank() } ?: "Gagal menyimpan unduhan"
-                    Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
+                    val temp = File.createTempFile("muse-data-", ".part", downloadTempDir(appContext))
+                    tempFile = temp
+                    var written = 0L
+                    BufferedOutputStream(FileOutputStream(temp)).use { out ->
+                        if (isBase64) {
+                            // Stream-decode in bounded chunks; never hold the
+                            // whole decoded file plus base64 in RAM at once.
+                            val decoder = android.util.Base64InputStream(
+                                ByteArrayInputStream(payload.toByteArray(Charsets.US_ASCII)),
+                                Base64.DEFAULT
+                            )
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                val read = decoder.read(buffer)
+                                if (read < 0) break
+                                written += read
+                                require(written <= MAX_DOWNLOAD_BYTES) {
+                                    "File melebihi batas 50 MB"
+                                }
+                                out.write(buffer, 0, read)
+                            }
+                        } else {
+                            val bytes = URLDecoder.decode(payload, "UTF-8")
+                                .toByteArray(Charsets.UTF_8)
+                            require(bytes.size <= MAX_DOWNLOAD_BYTES) {
+                                "File melebihi batas 50 MB"
+                            }
+                            written = bytes.size.toLong()
+                            out.write(bytes)
+                        }
+                    }
+                    require(written > 0L) { "File kosong" }
+                    saveFileToDownloads(appContext, finalName, mimeType, temp)
+                    temp.delete()
+                    mainHandler.post {
+                        Toast.makeText(
+                            appContext,
+                            "Tersimpan di Download: $finalName",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }.onFailure { err ->
+                    tempFile?.delete()
+                    mainHandler.post {
+                        val msg = err.localizedMessage?.takeIf { it.isNotBlank() }
+                            ?: "Gagal menyimpan unduhan"
+                        Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
-        }.start()
+        } catch (e: RejectedExecutionException) {
+            mainHandler.post {
+                Toast.makeText(appContext, "Antrean unduhan penuh; coba lagi", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
-    private fun resolveSafeDownloadFileName(rawName: String, mimeType: String): String {
+    /**
+     * Sanitized download name, or null when the extension/MIME is dangerous
+     * and the file must be blocked outright. Double extensions are flattened
+     * (`file.apk.pdf` -> `file_apk.pdf`) and length is capped.
+     */
+    private fun resolveSafeDownloadFileName(rawName: String, mimeType: String): String? {
+        val normalizedMime = MuseSecurityPolicy.normalizedMimeType(mimeType)
+        if (MuseSecurityPolicy.isDangerousMimeType(normalizedMime)) return null
         val cleaned = rawName.trim()
             .substringAfterLast('/')
-            .substringAfterLast('\\')
-            .replace(Regex("[\\\\/:*?\"<>|]+"), "_")
+            .substringAfterLast('\')
+            .replace(Regex("[\\/:*?\"<>|\u0000-\u001F]+"), "_")
             .trim()
+            .trimStart('.')
+        if (MuseSecurityPolicy.isDangerousFileName(cleaned)) return null
         val extFromMime = MimeTypeMap.getSingleton()
-            .getExtensionFromMimeType(mimeType.substringBefore(';').trim().lowercase())
+            .getExtensionFromMimeType(normalizedMime)
             ?.takeIf { it.isNotBlank() }
-            ?: when (mimeType.substringBefore(';').trim().lowercase()) {
+            ?: when (normalizedMime) {
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx"
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" -> "xlsx"
                 "application/vnd.openxmlformats-officedocument.presentationml.presentation" -> "pptx"
@@ -533,32 +1375,45 @@ class MuseWebViewManager {
                 "application/zip" -> "zip"
                 else -> null
             }
+        if (extFromMime != null && extFromMime in MuseSecurityPolicy.DANGEROUS_EXTENSIONS) {
+            return null
+        }
 
         val isGeneric = cleaned.isBlank() ||
             cleaned.equals("downloadfile.bin", ignoreCase = true) ||
             cleaned.equals("downloadfile", ignoreCase = true) ||
-            cleaned.matches(Regex("^[0-9a-f]{8}-[0-9a-f-]{20,}(\\.bin)?$", RegexOption.IGNORE_CASE))
+            cleaned.matches(Regex("^[0-9a-f]{8}-[0-9a-f-]{20,}(\.bin)?$", RegexOption.IGNORE_CASE))
 
-        val baseName = if (isGeneric) {
+        var baseName = if (isGeneric) {
             "muse_file_${System.currentTimeMillis()}"
         } else {
             cleaned
         }
 
         if (baseName.endsWith(".bin", ignoreCase = true) && extFromMime != null && extFromMime != "bin") {
-            return baseName.dropLast(4) + ".$extFromMime"
+            baseName = baseName.dropLast(4) + ".$extFromMime"
+        } else if (!baseName.contains('.') && extFromMime != null) {
+            baseName = "$baseName.$extFromMime"
         }
-        if (!baseName.contains('.') && extFromMime != null) {
-            return "$baseName.$extFromMime"
-        }
-        return baseName
+
+        val ext = MuseSecurityPolicy.extensionOf(baseName)
+        if (ext in MuseSecurityPolicy.DANGEROUS_EXTENSIONS) return null
+        val stem = if (ext.isNotEmpty()) {
+            baseName.dropLast(ext.length + 1)
+        } else {
+            baseName
+        }.replace('.', '_').trim().trimStart('.')
+            .ifBlank { "muse_file_${System.currentTimeMillis()}" }
+        val cappedStem = stem.take(MAX_DOWNLOAD_NAME_CHARS)
+        return if (ext.isNotEmpty()) "$cappedStem.$ext" else cappedStem
     }
 
-    private fun saveBytesToDownloads(
+    /** Stream [source] into Downloads; partial files are removed on failure. */
+    private fun saveFileToDownloads(
         appContext: Context,
         fileName: String,
         mimeType: String,
-        bytes: ByteArray
+        source: File
     ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = appContext.contentResolver
@@ -572,7 +1427,7 @@ class MuseWebViewManager {
                 ?: error("Tidak bisa membuat file di folder Download")
             try {
                 resolver.openOutputStream(itemUri)?.use { out ->
-                    out.write(bytes)
+                    FileInputStream(source).use { input -> input.copyTo(out) }
                     out.flush()
                 } ?: error("Gagal membuka aliran tulis file")
                 values.clear()
@@ -596,9 +1451,14 @@ class MuseWebViewManager {
                 target = File(dir, if (ext.isNotEmpty() && fileName.contains('.')) "${stem}_$suffix.$ext" else "${stem}_$suffix")
                 suffix++
             }
-            FileOutputStream(target).use { out ->
-                out.write(bytes)
-                out.flush()
+            try {
+                FileOutputStream(target).use { out ->
+                    FileInputStream(source).use { input -> input.copyTo(out) }
+                    out.flush()
+                }
+            } catch (t: Throwable) {
+                target.delete()
+                throw t
             }
             runCatching {
                 MediaScannerConnection.scanFile(appContext, arrayOf(target.absolutePath), arrayOf(mimeType), null)
@@ -643,10 +1503,16 @@ class MuseWebViewManager {
     }
 
     fun resumeAllWarmWebViews() {
-        cachedWebViews.values.forEach { webView ->
+        // Only foreground/pinned/protected accounts stay awake; resuming
+        // every warm WebView defeats the warm cap and drains RAM/battery.
+        cachedWebViews.forEach { (id, webView) ->
             runCatching {
-                webView.resumeTimers()
-                webView.onResume()
+                if (id == foregroundAccountId || id in pinnedAccountIds || id in protectedAccountIds) {
+                    webView.resumeTimers()
+                    webView.onResume()
+                } else {
+                    webView.onPause()
+                }
             }
         }
     }
@@ -689,6 +1555,7 @@ class MuseWebViewManager {
 
     fun setAccountBackgroundState(accountId: String, inBackground: Boolean) {
         val webView = cachedWebViews[accountId] ?: return
+        if (!MuseSecurityPolicy.isTrustedMuseUrl(webView.url)) return
         runCatching {
             webView.evaluateJavascript(
                 "window.__museSetBackground && window.__museSetBackground($inBackground);",
@@ -699,6 +1566,7 @@ class MuseWebViewManager {
 
     fun resetUnreadBaseline(accountId: String) {
         val webView = cachedWebViews[accountId] ?: return
+        if (!MuseSecurityPolicy.isTrustedMuseUrl(webView.url)) return
         runCatching {
             webView.post {
                 webView.evaluateJavascript(
@@ -750,27 +1618,51 @@ class MuseWebViewManager {
         }
     }
 
-    fun destroyWebView(profileId: String, clearCache: Boolean = true) {
+    fun destroyWebView(
+        profileId: String,
+        clearCache: Boolean = true,
+        rendererGone: Boolean = false
+    ) {
         progressCallbacks.remove(profileId)
         usageCallbacks.remove(profileId)
         syncFailedCallbacks.remove(profileId)
         rendererGoneCallbacks.remove(profileId)
         pageErrorCallbacks.remove(profileId)
         permissionCallbacks.remove(profileId)
+        fileChooserCallbacks.remove(profileId)
+        pendingPermissionRequests.remove(profileId)?.let { runCatching { it.deny() } }
+        trustedMuseAccounts.remove(profileId)
+        abortDownloadSessionsForAccount(profileId)
+        if (foregroundAccountId == profileId) foregroundAccountId = null
         val webView = cachedWebViews.remove(profileId) ?: return
         (webView.parent as? ViewGroup)?.removeView(webView)
-        webView.stopLoading()
-        webView.loadUrl("about:blank")
-        webView.clearHistory()
-        if (clearCache) {
-            webView.clearCache(true)
+        runCatching { webView.stopLoading() }
+        if (!rendererGone) {
+            // A dead renderer must not be navigated or queried; just destroy.
+            runCatching { webView.loadUrl("about:blank") }
+            runCatching { webView.clearHistory() }
+            if (clearCache) {
+                runCatching { webView.clearCache(true) }
+            }
         }
-        webView.removeAllViews()
-        webView.destroy()
+        runCatching { webView.removeAllViews() }
+        runCatching { webView.destroy() }
     }
 
-    fun resetOrDeleteProfile(profileId: String) {
+    /**
+     * Reset/delete one account's profile. Returns true when its stored
+     * session data was actually cleared. In the shared fallback the global
+     * cookie/storage is NOT wiped on behalf of a single account (that would
+     * log out every account); it returns false so the UI can warn, unless
+     * the user explicitly confirmed a shared reset via
+     * [allowSharedFallbackReset].
+     */
+    fun resetOrDeleteProfile(
+        profileId: String,
+        allowSharedFallbackReset: Boolean = false
+    ): Boolean {
         destroyWebView(profileId, clearCache = true)
+        clearAccountEventCallbacks(profileId)
 
         if (isMultiProfileSupported) {
             val profileStore = ProfileStore.getInstance()
@@ -781,12 +1673,16 @@ class MuseWebViewManager {
                 profile.webStorage.deleteAllData()
                 runCatching { profileStore.deleteProfile(profileId) }
             }
-        } else {
-            val cookieManager = CookieManager.getInstance()
-            cookieManager.removeAllCookies(null)
-            cookieManager.flush()
-            WebStorage.getInstance().deleteAllData()
+            if (fallbackActiveAccountId == profileId) fallbackActiveAccountId = null
+            return true
         }
+        if (!allowSharedFallbackReset) return false
+        val cookieManager = CookieManager.getInstance()
+        cookieManager.removeAllCookies(null)
+        cookieManager.flush()
+        WebStorage.getInstance().deleteAllData()
+        fallbackActiveAccountId = null
+        return true
     }
 
     fun trimWarmWebViews(exceptId: String? = null) {
@@ -834,6 +1730,9 @@ class MuseWebViewManager {
     fun destroyAll() {
         val keys = cachedWebViews.keys.toList()
         keys.forEach { destroyWebView(it, clearCache = false) }
+        downloadSessions.keys.toList().forEach {
+            abortBlobDownloadSession(it, notify = false)
+        }
     }
 
     fun getSavedOrDefaultUrl(context: Context, account: MuseAccount): String =
@@ -841,7 +1740,7 @@ class MuseWebViewManager {
 
     private fun saveLastMuseUrl(context: Context, accountId: String, rawUrl: String?) {
         val url = rawUrl?.trim() ?: return
-        if (!url.startsWith("https://") || !url.contains("muse.ai", ignoreCase = true)) return
+        if (!MuseSecurityPolicy.isTrustedMuseUrl(url)) return
         if (isTransientMuseAuthOrCallbackUrl(url)) return
         context.applicationContext
             .getSharedPreferences(PREFS_LAST_URLS, Context.MODE_PRIVATE)
@@ -860,15 +1759,17 @@ class MuseWebViewManager {
             .getSharedPreferences(PREFS_LAST_URLS, Context.MODE_PRIVATE)
             .getString(accountId, null)
             ?.trim()
+        val safeFallback = fallbackUrl.takeIf {
+            MuseSecurityPolicy.isTrustedMuseUrl(it)
+        } ?: MuseSecurityPolicy.MUSE_HOME_URL
         val targetUrl = if (
             !saved.isNullOrBlank() &&
-            saved.startsWith("https://") &&
-            saved.contains("muse.ai", ignoreCase = true) &&
+            MuseSecurityPolicy.isTrustedMuseUrl(saved) &&
             !isTransientMuseAuthOrCallbackUrl(saved)
         ) {
             saved
         } else {
-            fallbackUrl
+            safeFallback
         }
         mainHandler.post {
             val webView = cachedWebViews[accountId] ?: return@post
@@ -888,139 +1789,168 @@ class MuseWebViewManager {
     }
 
     fun scanUsageNow(webView: WebView) {
-        webView.evaluateJavascript(USAGE_OBSERVER_JS) {
+        if (!MuseSecurityPolicy.isTrustedMuseUrl(webView.url)) return
+        webView.evaluateJavascript(bridgeShimJs() + USAGE_OBSERVER_JS) {
             webView.evaluateJavascript("window.__museSyncUsageNow && window.__museSyncUsageNow(true)", null)
         }
     }
 
+    /**
+     * Fallback bridge for WebViews without WEB_MESSAGE_LISTENER support.
+     * A classic JavascriptInterface is visible to every origin, so every
+     * entry point first verifies the account's main frame is currently on
+     * an exact trusted Muse page; calls from any other origin are dropped.
+     */
     private inner class MuseUsageBridge(
         private val appContext: Context,
         private val accountId: String
     ) {
-        @JavascriptInterface
-        fun onUrlChanged(url: String) {
-            saveLastMuseUrl(appContext, accountId, url)
+        private fun dispatch(type: String, vararg values: Any?) {
+            if (accountId !in trustedMuseAccounts) return
+            val args = JSONArray()
+            values.forEach { args.put(it ?: "") }
+            handleBridgeMessage(appContext, accountId, type, args)
         }
 
         @JavascriptInterface
-        fun onConnectorComplete(reason: String) {
-            returnToMuseChat(appContext, accountId, showToast = reason == "connected")
-        }
+        fun onUrlChanged(url: String) = dispatch("onUrlChanged", url)
 
         @JavascriptInterface
-        fun onBlobDownloadData(dataUrl: String, suggestedFileName: String, mimeType: String) {
-            saveDataUrlAsync(
-                appContext = appContext,
-                dataUrl = dataUrl,
-                suggestedFileName = suggestedFileName,
-                fallbackMimeType = mimeType
-            )
-        }
+        fun onConnectorComplete(reason: String) = dispatch("onConnectorComplete", reason)
 
         @JavascriptInterface
-        fun onBlobDownloadFailed(reason: String) {
-            mainHandler.post {
-                Toast.makeText(appContext, "Gagal mengunduh file dari Muse", Toast.LENGTH_SHORT).show()
-            }
-        }
-        @JavascriptInterface
-        fun onUsageParsed(jsonPayload: String, isManual: Boolean) {
-            val parsed = runCatching {
-                val obj = JSONObject(jsonPayload)
-                MuseUsageQuota(
-                    planName = obj.optString("planName", "").trim(),
-                    weeklyUsedPercent = if (obj.has("weeklyUsedPercent") && !obj.isNull("weeklyUsedPercent")) {
-                        obj.optInt("weeklyUsedPercent").coerceIn(0, 100)
-                    } else {
-                        null
-                    },
-                    weeklyResetText = obj.optString("weeklyResetText", "").trim(),
-                    additionalUsedPercent = if (obj.has("additionalUsedPercent") && !obj.isNull("additionalUsedPercent")) {
-                        obj.optInt("additionalUsedPercent").coerceIn(0, 100)
-                    } else {
-                        null
-                    },
-                    additionalLeftText = obj.optString("additionalLeftText", "").trim(),
-                    additionalPermanent = obj.optBoolean("additionalPermanent", false),
-                    syncedAtEpochMs = System.currentTimeMillis()
-                )
-            }.getOrNull() ?: return
-
-            if (parsed.weeklyUsedPercent == null && parsed.additionalUsedPercent == null) return
-
-            mainHandler.post {
-                usageCallbacks[accountId]?.invoke(parsed, isManual)
-            }
-        }
+        fun onBlobDownloadStart(
+            sessionId: String,
+            suggestedFileName: String,
+            mimeType: String,
+            totalBytes: Long
+        ) = dispatch("onBlobDownloadStart", sessionId, suggestedFileName, mimeType, totalBytes)
 
         @JavascriptInterface
-        fun onSyncFailed() {
-            mainHandler.post {
-                syncFailedCallbacks[accountId]?.invoke()
-            }
-        }
+        fun onBlobDownloadChunk(
+            sessionId: String,
+            index: Int,
+            totalChunks: Int,
+            base64Chunk: String
+        ) = dispatch("onBlobDownloadChunk", sessionId, index, totalChunks, base64Chunk)
 
         @JavascriptInterface
-        fun onIdentityDetected(name: String) {
-            val clean = name.trim()
-            if (clean.isEmpty()) return
-            postToWebView { identityCallbacks[accountId]?.invoke(clean) }
-        }
+        fun onBlobDownloadFinish(sessionId: String) =
+            dispatch("onBlobDownloadFinish", sessionId)
 
         @JavascriptInterface
-        fun onSessionStatus(vmState: String?, vmName: String?, expired: Boolean) {
-            val cleanState = vmState?.trim()?.takeIf { it.isNotEmpty() }
-            val cleanName = vmName?.trim()?.takeIf { it.isNotEmpty() }
-            postToWebView { sessionStatusCallbacks[accountId]?.invoke(cleanState, cleanName, expired) }
-        }
+        fun onBlobDownloadAbort(sessionId: String) =
+            dispatch("onBlobDownloadAbort", sessionId)
 
         @JavascriptInterface
-        fun onIncomingMessage(preview: String) {
-            val clean = preview.trim()
-            postToWebView { incomingMessageCallbacks[accountId]?.invoke(clean) }
-        }
+        fun onBlobDownloadData(dataUrl: String, suggestedFileName: String, mimeType: String) =
+            dispatch("onBlobDownloadData", dataUrl, suggestedFileName, mimeType)
 
         @JavascriptInterface
-        fun onApprovalsUpdated(count: Int) {
-            postToWebView { approvalsCallbacks[accountId]?.invoke(count.coerceAtLeast(0)) }
-        }
+        fun onBlobDownloadFailed(reason: String) = dispatch("onBlobDownloadFailed", reason)
 
         @JavascriptInterface
-        fun onScheduledTasksUpdated(tasksJson: String) {
-            val list = runCatching {
-                val arr = org.json.JSONArray(tasksJson)
-                buildList(arr.length()) {
-                    for (i in 0 until arr.length()) {
-                        val item = arr.optString(i, "").trim()
-                        if (item.isNotEmpty()) add(item)
-                    }
-                }
-            }.getOrDefault(emptyList())
-            postToWebView { scheduledTasksCallbacks[accountId]?.invoke(list) }
-        }
+        fun onUsageParsed(jsonPayload: String, isManual: Boolean) =
+            dispatch("onUsageParsed", jsonPayload, isManual)
 
-        private fun postToWebView(block: () -> Unit) {
-            mainHandler.post(block)
-        }
+        @JavascriptInterface
+        fun onSyncFailed() = dispatch("onSyncFailed")
+
+        @JavascriptInterface
+        fun onIdentityDetected(name: String) = dispatch("onIdentityDetected", name)
+
+        @JavascriptInterface
+        fun onSessionStatus(vmState: String?, vmName: String?, expired: Boolean) =
+            dispatch("onSessionStatus", vmState ?: "", vmName ?: "", expired)
+
+        @JavascriptInterface
+        fun onIncomingMessage(preview: String) = dispatch("onIncomingMessage", preview)
+
+        @JavascriptInterface
+        fun onApprovalsUpdated(count: Int) = dispatch("onApprovalsUpdated", count)
+
+        @JavascriptInterface
+        fun onScheduledTasksUpdated(tasksJson: String) =
+            dispatch("onScheduledTasksUpdated", tasksJson)
     }
 
     companion object {
         // Active account + up to two dispatching accounts; the rest sleep.
         private const val DEFAULT_MAX_WARM_WEBVIEWS = 3
         private const val PREFS_LAST_URLS = "muse_last_urls"
+        private const val NATIVE_BRIDGE_NAME = "__MuseContainerNative"
+
+        // Download limits (blob/data): 50 MB total, streamed in chunks.
+        private const val MAX_DOWNLOAD_BYTES = 50L * 1024L * 1024L
+        private const val BLOB_CHUNK_RAW_BYTES = 256 * 1024
+        private const val MAX_BLOB_CHUNK_BASE64_CHARS = 400_000
+        private const val MAX_BLOB_CHUNKS = 256
+        private const val MAX_DATA_URL_CHARS = 72_000_000
+        private const val MAX_CONCURRENT_DOWNLOADS = 3
+        private const val MAX_CONCURRENT_DOWNLOADS_PER_ACCOUNT = 2
+        private const val MAX_QUEUED_DOWNLOAD_TASKS = 64
+        private const val MAX_DOWNLOAD_STARTS_PER_WINDOW = 6
+        private const val DOWNLOAD_RATE_WINDOW_MS = 60_000L
+        private const val DOWNLOAD_SESSION_TIMEOUT_MS = 120_000L
+        private const val MAX_DOWNLOAD_NAME_CHARS = 120
+        private const val MAX_BRIDGE_MESSAGE_CHARS = 500_000
+        private const val MAX_BRIDGE_JSON_CHARS = 16_384
+        private val SESSION_ID_REGEX = Regex("^[A-Za-z0-9_-]{8,64}$")
+
+        /**
+         * Defines window.MuseContainerBridge on top of the origin-restricted
+         * WebMessage listener, preserving the 1.7.0 call surface for the
+         * observer and blob-download scripts.
+         */
+        private val BRIDGE_SHIM_JS = """
+            (function() {
+              if (window.__museBridgeShimInstalled) return;
+              window.__museBridgeShimInstalled = true;
+              var send = function(type, args) {
+                try {
+                  window.__MuseContainerNative.postMessage(
+                    JSON.stringify({ type: type, args: args }));
+                } catch (e) {}
+              };
+              window.MuseContainerBridge = {
+                onUrlChanged: function(u) { send('onUrlChanged', [String(u || '')]); },
+                onConnectorComplete: function(r) { send('onConnectorComplete', [String(r || '')]); },
+                onBlobDownloadStart: function(id, name, mime, total) {
+                  send('onBlobDownloadStart', [String(id), String(name || ''), String(mime || ''), Number(total) || 0]);
+                },
+                onBlobDownloadChunk: function(id, index, totalChunks, data) {
+                  send('onBlobDownloadChunk', [String(id), Number(index) || 0, Number(totalChunks) || 0, String(data || '')]);
+                },
+                onBlobDownloadFinish: function(id) { send('onBlobDownloadFinish', [String(id)]); },
+                onBlobDownloadAbort: function(id) { send('onBlobDownloadAbort', [String(id)]); },
+                onBlobDownloadData: function(data, name, mime) {
+                  send('onBlobDownloadData', [String(data || ''), String(name || ''), String(mime || '')]);
+                },
+                onBlobDownloadFailed: function(r) { send('onBlobDownloadFailed', [String(r || '')]); },
+                onUsageParsed: function(json, isManual) { send('onUsageParsed', [String(json || ''), !!isManual]); },
+                onSyncFailed: function() { send('onSyncFailed', []); },
+                onIdentityDetected: function(name) { send('onIdentityDetected', [String(name || '')]); },
+                onSessionStatus: function(state, name, expired) {
+                  send('onSessionStatus', [state == null ? '' : String(state), name == null ? '' : String(name), !!expired]);
+                },
+                onIncomingMessage: function(preview) { send('onIncomingMessage', [String(preview || '')]); },
+                onApprovalsUpdated: function(count) { send('onApprovalsUpdated', [Number(count) || 0]); },
+                onScheduledTasksUpdated: function(json) { send('onScheduledTasksUpdated', [String(json || '')]); }
+              };
+            })();
+        """.trimIndent()
 
         private fun isTransientMuseAuthOrCallbackUrl(url: String): Boolean {
-            val lower = url.lowercase()
-            return lower.contains("/login") ||
-                lower.contains("/signin") ||
-                lower.contains("/auth") ||
-                lower.contains("/oauth") ||
-                lower.contains("/logout") ||
-                lower.contains("/callback") ||
-                lower.contains("/connected") ||
-                lower.contains("/connector") ||
-                lower.contains("/integration") ||
-                (lower.contains("code=") && lower.contains("state="))
+            val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return true
+            val segments = uri.pathSegments.map { it.lowercase() }.toSet()
+            val transientSegments = setOf(
+                "login", "signin", "sign-in", "auth", "oauth", "logout",
+                "callback", "connected", "connector", "connectors",
+                "integration", "integrations"
+            )
+            if (segments.any { it in transientSegments }) return true
+            val queryNames = runCatching { uri.queryParameterNames }.getOrDefault(emptySet())
+            return "code" in queryNames && "state" in queryNames
         }
 
         fun resolveInitialUrl(context: Context, account: MuseAccount): String {
@@ -1030,18 +1960,28 @@ class MuseWebViewManager {
                 ?.trim()
             return if (
                 !saved.isNullOrBlank() &&
-                saved.startsWith("https://") &&
-                saved.contains("muse.ai", ignoreCase = true) &&
+                MuseSecurityPolicy.isTrustedMuseUrl(saved) &&
                 !isTransientMuseAuthOrCallbackUrl(saved)
             ) {
                 saved
             } else {
-                account.targetUrl
+                account.targetUrl.takeIf { MuseSecurityPolicy.isTrustedMuseUrl(it) }
+                    ?: MuseSecurityPolicy.MUSE_HOME_URL
             }
         }
         private val USAGE_OBSERVER_JS = """
             (function() {
-              if (!location.hostname || location.hostname.indexOf('muse.ai') === -1) return;
+              var __museHost = String(location.hostname || '').toLowerCase();
+              if (location.protocol !== 'https:' ||
+                  (__museHost !== 'muse.ai' && !__museHost.endsWith('.muse.ai'))) return;
+              var __museIsMuseUrl = function(raw) {
+                try {
+                  var parsed = new URL(String(raw || ''), location.href);
+                  var host = String(parsed.hostname || '').toLowerCase();
+                  return parsed.protocol === 'https:' &&
+                    (host === 'muse.ai' || host.endsWith('.muse.ai'));
+                } catch (e) { return false; }
+              };
 
               if (!window.__museVisibilityPatched) {
                 window.__museVisibilityPatched = true;
@@ -1079,7 +2019,7 @@ class MuseWebViewManager {
                   URL.createObjectURL = function(obj) {
                     var resUrl = origCreateObjUrl(obj);
                     try {
-                      if (obj instanceof Blob && typeof resUrl === 'string' && resUrl.indexOf('blob:') === 0) {
+                      if (obj instanceof Blob && obj.size <= 52428800 && typeof resUrl === 'string' && resUrl.indexOf('blob:') === 0) {
                         window.__museBlobCache[resUrl] = { blob: obj, createdAt: Date.now() };
                         var keys = Object.keys(window.__museBlobCache);
                         if (keys.length > 8) {
@@ -1409,12 +2349,12 @@ class MuseWebViewManager {
                           window.MuseContainerBridge.onSessionStatus('', '', true);
                         }
                       });
-                    } else if (res.status === 401 && url && url.indexOf('muse.ai') !== -1) {
+                    } else if (res.status === 401 && url && __museIsMuseUrl(url)) {
                       if (window.MuseContainerBridge && window.MuseContainerBridge.onSessionStatus) {
                         window.MuseContainerBridge.onSessionStatus('', '', true);
                       }
                     }
-                    if (url && (url === '/' || url.indexOf('muse.ai/') !== -1) && url.indexOf('/api/falco') === -1) {
+                    if (url && __museIsMuseUrl(url) && url.indexOf('/api/falco') === -1) {
                       var clone = res.clone();
                       clone.text().then(function(txt) {
                         var subParsed = parseRscText(txt);
@@ -1763,4 +2703,10 @@ class MuseWebViewManager {
             })();
         """.trimIndent()
     }
+}
+
+/** Whether accounts get isolated profiles or share one fallback session. */
+enum class ProfileIsolationState {
+    ISOLATED,
+    SHARED_FALLBACK
 }
