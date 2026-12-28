@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag rilis, harus cocok dengan versionName. Contoh: v1.5.1"
+        description: "Tag rilis, harus cocok dengan versionName. Contoh: v1.7.1"
         required: true
         type: string
 
@@ -44,6 +44,10 @@ jobs:
             echo "::error::versionName/versionCode tidak ditemukan di app/build.gradle.kts"
             exit 1
           fi
+          if ! printf '%s' "$VERSION_NAME" | grep -Eq '^[0-9]+(\.[0-9]+)+$'; then
+            echo "::error::versionName $VERSION_NAME tidak berformat numerik bertitik (contoh 1.7.1)."
+            exit 1
+          fi
           if [ "$TAG" != "v$VERSION_NAME" ]; then
             echo "::error::Tag $TAG tidak cocok dengan versionName $VERSION_NAME. Gunakan tag v$VERSION_NAME."
             exit 1
@@ -51,7 +55,7 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
           echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
-          echo "apk_name=warkop-muse-$VERSION_NAME.apk" >> "$GITHUB_OUTPUT"
+          echo "apk_name=Warkop Muse $VERSION_NAME signed.APK" >> "$GITHUB_OUTPUT"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -69,10 +73,9 @@ jobs:
       # variables > Actions. Never commit the keystore or passwords:
       #   WARKOP_KEYSTORE_BASE64, WARKOP_KEYSTORE_PASSWORD,
       #   WARKOP_KEY_ALIAS, WARKOP_KEY_PASSWORD
-      # Without them this workflow falls back to a debug APK. A fresh GitHub
-      # runner creates a different debug key, so that APK may not install as
-      # an update over a previously shared Warkop Muse APK.
-      - name: Prepare persistent signing if secrets exist
+      # Without them this workflow fails on purpose. Publishing a debug-signed
+      # APK would break Android in-place updates, so no release is created.
+      - name: Require persistent signing secrets
         id: signing
         shell: bash
         env:
@@ -82,21 +85,25 @@ jobs:
           WARKOP_KEY_PASSWORD: ${{ secrets.WARKOP_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          if [ -n "$WARKOP_KEYSTORE_BASE64" ] && [ -n "$WARKOP_KEYSTORE_PASSWORD" ] && [ -n "$WARKOP_KEY_ALIAS" ] && [ -n "$WARKOP_KEY_PASSWORD" ]; then
-            printf '%s' "$WARKOP_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/warkop-muse-release.jks"
-            cat > keystore.properties <<EOF
-          storeFile=$RUNNER_TEMP/warkop-muse-release.jks
-          storePassword=$WARKOP_KEYSTORE_PASSWORD
-          keyAlias=$WARKOP_KEY_ALIAS
-          keyPassword=$WARKOP_KEY_PASSWORD
-          EOF
-            echo "WARKOP_KEYSTORE_FILE=$RUNNER_TEMP/warkop-muse-release.jks" >> "$GITHUB_ENV"
-            echo "mode=release" >> "$GITHUB_OUTPUT"
-            echo "Persistent release signing enabled from GitHub Secrets."
-          else
-            echo "mode=debug" >> "$GITHUB_OUTPUT"
-            echo "::warning::Signing secrets belum lengkap. Build memakai debug key runner; APK bisa gagal menimpa instalasi lama karena signing key berbeda."
+          MISSING=""
+          [ -n "$WARKOP_KEYSTORE_BASE64" ] || MISSING="$MISSING WARKOP_KEYSTORE_BASE64"
+          [ -n "$WARKOP_KEYSTORE_PASSWORD" ] || MISSING="$MISSING WARKOP_KEYSTORE_PASSWORD"
+          [ -n "$WARKOP_KEY_ALIAS" ] || MISSING="$MISSING WARKOP_KEY_ALIAS"
+          [ -n "$WARKOP_KEY_PASSWORD" ] || MISSING="$MISSING WARKOP_KEY_PASSWORD"
+          if [ -n "$MISSING" ]; then
+            echo "::error::Signing secrets belum lengkap, yang kosong:$MISSING. Pasang keempatnya di Settings > Secrets and variables > Actions. Release dibatalkan (fail-closed): tidak ada fallback APK debug-signed."
+            exit 1
           fi
+          printf '%s' "$WARKOP_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/warkop-muse-release.jks"
+          if [ ! -s "$RUNNER_TEMP/warkop-muse-release.jks" ]; then
+            echo "::error::WARKOP_KEYSTORE_BASE64 tidak menghasilkan file keystore. Release dibatalkan."
+            exit 1
+          fi
+          # Signing dibaca build.gradle.kts dari environment; password tidak
+          # ditulis ke file keystore.properties di workspace.
+          echo "WARKOP_KEYSTORE_FILE=$RUNNER_TEMP/warkop-muse-release.jks" >> "$GITHUB_ENV"
+          echo "mode=release" >> "$GITHUB_OUTPUT"
+          echo "Persistent release signing enabled from GitHub Secrets."
 
       - name: Build APK
         shell: bash
@@ -107,12 +114,7 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x gradlew
-          if [ "${{ steps.signing.outputs.mode }}" = "release" ]; then
-            TASK="assembleRelease"
-          else
-            TASK="assembleDebug"
-          fi
-          ./gradlew "$TASK" --stacktrace --no-daemon \
+          ./gradlew assembleRelease --stacktrace --no-daemon \
             -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
             -Pkotlin.compiler.execution.strategy=daemon \
             -Pkotlin.daemon.jvmargs="-Xmx2g"
@@ -123,14 +125,18 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          if [ "${{ steps.signing.outputs.mode }}" = "release" ]; then
-            SRC="app/build/outputs/apk/release/app-release.apk"
-          else
-            SRC="app/build/outputs/apk/debug/app-debug.apk"
+          SRC="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -s "$SRC" ]; then
+            echo "::error::APK release bertanda tangan tidak ditemukan di $SRC (yang ada mungkin app-release-unsigned.apk). Release dibatalkan."
+            ls -la app/build/outputs/apk/release/ || true
+            exit 1
           fi
-          test -f "$SRC"
           cp "$SRC" "dist/${{ steps.version.outputs.apk_name }}"
-          sha256sum "dist/${{ steps.version.outputs.apk_name }}" | tee "dist/${{ steps.version.outputs.apk_name }}.sha256"
+          # Jalankan dari dalam dist/ agar nama file di dalam .sha256 persis
+          # nama asset, tanpa awalan path.
+          (cd dist && sha256sum "${{ steps.version.outputs.apk_name }}" | tee "${{ steps.version.outputs.apk_name }}.sha256")
+          test -s "dist/${{ steps.version.outputs.apk_name }}"
+          test -s "dist/${{ steps.version.outputs.apk_name }}.sha256"
           echo "path=dist/${{ steps.version.outputs.apk_name }}" >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub Release
@@ -149,12 +155,14 @@ jobs:
           - Package: \`com.cerminsiji.warkopmuse\`
           - Version code: $CODE
           - Source branch: \`build-apk\`
-          - Signing mode: $MODE
-          - Chat Meja Grup/Muse Space tersimpan lokal di perangkat, tanpa server ruang bersama pihak ketiga.
-          - Nama room bisa diganti dari ikon pensil atau judul room.
-          - Logo para Muse ngopi bareng, splash screen, dan animasi loading Muse ngopi.
+          - Signing mode: $MODE (keystore persisten; workflow gagal tanpa keempat signing secrets, tidak ada fallback debug)
+          - Asset rilis persis \`Warkop Muse $VERSION signed.APK\` beserta file \`.sha256\` pendampingnya.
+          - Updater diperketat sejak 1.7.1: hanya HTTPS ke host GitHub, redirect terbatas tanpa downgrade, hanya asset bernama persis sesuai tag, dan sebelum installer dibuka APK diverifikasi ukuran, SHA-256, package, versionCode, versionName, serta sertifikat signer terhadap aplikasi terpasang. Unduhan bisa dibatalkan dan file parsial dihapus.
+          - Ruang Ngopi multi-group: buat grup, pilih akun anggota, dan semua anggota grup aktif otomatis dibangunkan.
+          - Chat grup tersimpan lokal di perangkat, tanpa server ruang bersama pihak ketiga.
+          - Logo para Muse ngopi, bertukar pendapat, dan jaga warkop; splash dan animasi loading Muse ngopi.
 
-          Catatan update Android: APK hanya bisa menimpa instalasi lama bila package sama, versionCode lebih tinggi, dan signing key sama. Gunakan signing persisten lewat GitHub Secrets untuk rilis update berikutnya.
+          Catatan update Android: APK hanya bisa menimpa instalasi lama bila package sama, versionCode lebih tinggi, dan signing key sama. Auto-update di aplikasi baru aktif setelah Release latest bertanda tangan persisten seperti ini diterbitkan; sebelum itu aplikasi menampilkan pesan belum ada release.
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${{ steps.apk.outputs.path }}" "${{ steps.apk.outputs.path }}.sha256" --clobber
