@@ -12,6 +12,7 @@ import androidx.compose.runtime.Immutable
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -232,7 +233,7 @@ object GitHubUpdateManager {
             // coroutine dibatalkan; putus koneksinya agar pembatalan
             // benar-benar menghentikan unduhan saat itu juga.
             val cancelHandle = currentCoroutineContext()[
-                kotlinx.coroutines.Job
+                Job
             ]?.invokeOnCancellation { runCatching { conn.disconnect() } }
             val code = try {
                 conn.responseCode
@@ -267,7 +268,7 @@ object GitHubUpdateManager {
         what: String
     ): ByteArray {
         val cancelHandle = currentCoroutineContext()[
-            kotlinx.coroutines.Job
+            Job
         ]?.invokeOnCancellation { runCatching { conn.disconnect() } }
         try {
         conn.inputStream.use { input ->
@@ -574,7 +575,7 @@ object GitHubUpdateManager {
             var downloaded = 0L
             var lastPct = -1
             val cancelHandle = currentCoroutineContext()[
-                kotlinx.coroutines.Job
+                Job
             ]?.invokeOnCancellation { runCatching { conn.disconnect() } }
             try {
             conn.inputStream.use { input ->

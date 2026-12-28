@@ -872,10 +872,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (::webViewManager.isInitialized) {
-            webViewManager.onTrimMemory(level)
-            warmAccountIds = webViewManager.warmAccountIds
-        }
+        webViewManager.onTrimMemory(level)
+        warmAccountIds = webViewManager.warmAccountIds
     }
 
     private fun refreshWebViewProtection() {
