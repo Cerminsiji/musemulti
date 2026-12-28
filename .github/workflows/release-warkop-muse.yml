@@ -310,7 +310,7 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x gradlew
-          ./gradlew assembleRelease --stacktrace --no-daemon \
+          ./gradlew testDebugUnitTest assembleRelease --stacktrace --no-daemon \
             -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
             -Pkotlin.compiler.execution.strategy=daemon \
             -Pkotlin.daemon.jvmargs="-Xmx2g"
@@ -347,7 +347,7 @@ jobs:
             exit 1
           fi
           BADGING="$("$BUILD_TOOLS/aapt" dump badging "$SRC")"
-          PACKAGE="$(printf '%s\n' "$BADGING" | head -1 | sed -E "s/.*name='([^']+)'.*/\1/")"
+          PACKAGE="$(printf '%s\n' "$BADGING" | head -1 | sed -E "s/^package: name='([^']+)'.*/\1/")"
           APK_VERSION_CODE="$(printf '%s\n' "$BADGING" | head -1 | sed -E "s/.*versionCode='([^']+)'.*/\1/")"
           APK_VERSION_NAME="$(printf '%s\n' "$BADGING" | head -1 | sed -E "s/.*versionName='([^']+)'.*/\1/")"
           if [ "$PACKAGE" != "com.cerminsiji.warkopmuse" ] || \
@@ -431,4 +431,4 @@ jobs:
           title = f"Warkop Muse {version}"
 
 
-          def run(cmd, check=True):
+          def run(cmd,
