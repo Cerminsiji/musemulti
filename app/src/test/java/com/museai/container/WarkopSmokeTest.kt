@@ -1,6 +1,7 @@
 package com.museai.container
 
 import com.museai.container.ui.MuseAccount
+import com.museai.container.ui.RuangNgopiComposerLayout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -37,6 +38,13 @@ class WarkopSmokeTest {
             ),
             GitHubUpdateManager.acceptedAssetNames("1.8.1")
         )
+    }
+
+    @Test fun composerLayoutFits390DpWithKeyboard() {
+        assertEquals(220, RuangNgopiComposerLayout.textFieldWidthDp(390))
+        assertTrue(RuangNgopiComposerLayout.MIN_HEIGHT_DP >= 56)
+        assertEquals(2, RuangNgopiComposerLayout.MIN_LINES)
+        assertEquals(4, RuangNgopiComposerLayout.MAX_LINES)
     }
 
     @Test fun dangerousDownloadNamesBlocked() {

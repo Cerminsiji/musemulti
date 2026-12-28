@@ -155,6 +155,7 @@ Tanpa keempat secrets itu, workflow **gagal dan tidak menerbitkan release apa pu
 
 - Perbaikan nama asset GitHub Release: spasi pada `Warkop Muse <versi> signed.APK` dinormalisasi GitHub menjadi titik; workflow dan update checker menerima kedua bentuk tanpa melemahkan verifikasi package, versi, SHA-256, dan signer.
 - Draft `v1.8.0` yang gagal publish tidak menjadi latest; rilis perbaikan diterbitkan sebagai `v1.8.1` agar pengguna 1.7.1/1.8.0 menerima checker yang benar.
+- Composer Ruang Ngopi tidak lagi menyusut saat keyboard terbuka: navigasi bawah dan header/status/pencarian disembunyikan sementara, chip @semua tetap terlihat, dan kolom ketik minimum dua baris.
 
 ## Catatan versi 1.8.0
 

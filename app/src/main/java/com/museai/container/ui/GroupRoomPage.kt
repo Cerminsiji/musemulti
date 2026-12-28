@@ -33,12 +33,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -146,6 +148,18 @@ import com.museai.container.formatAttachmentSize
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+/** Batas layout composer Ruang Ngopi agar teks tetap terlihat saat IME terbuka. */
+internal object RuangNgopiComposerLayout {
+    const val MIN_HEIGHT_DP = 56
+    const val MAX_HEIGHT_DP = 132
+    const val MIN_LINES = 2
+    const val MAX_LINES = 4
+
+    /** Lebar kolom ketik pada layar sempit setelah padding dan tombol aksi. */
+    fun textFieldWidthDp(screenWidthDp: Int): Int =
+        screenWidthDp - 24 - 42 - 42 - 44 - 18
+}
 
 @Composable
 internal fun GroupRoomPage(
@@ -490,14 +504,21 @@ internal fun GroupRoomPage(
         }
     }
 
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     Column(
         modifier = modifier
             .fillMaxSize()
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
-            .padding(bottom = 78.dp)
+            // Bottom navigation disembunyikan saat keyboard terbuka, jadi
+            // ruang 78dp untuknya tidak lagi menekan composer.
+            .padding(bottom = if (imeVisible) 0.dp else 78.dp)
     ) {
+        // Header, pemilih grup, status anggota, dan pencarian disembunyikan
+        // saat keyboard terbuka agar chat + composer mendapat ruang penuh.
+        // Chip @semua/mention tetap ada di composer.
+        if (!imeVisible) {
         // Header
         Row(
             modifier = Modifier
@@ -833,6 +854,8 @@ internal fun GroupRoomPage(
             }
         }
 
+        } // akhir header ringkas saat keyboard terbuka
+
         // Main content: Setup card OR Live Space messages
         if (!room.config.isConfigured) {
             Box(
@@ -1113,8 +1136,8 @@ internal fun GroupRoomPage(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = 12.dp, vertical = if (imeVisible) 6.dp else 10.dp),
+                verticalArrangement = Arrangement.spacedBy(if (imeVisible) 5.dp else 8.dp)
             ) {
                 // Swipe-to-reply active banner
                 val replyTarget = room.replyingTo
@@ -1310,7 +1333,8 @@ internal fun GroupRoomPage(
                 }
 
                 // 1.8.0 composer tools: instruction presets + task status.
-                Row(
+                // Disembunyikan saat keyboard terbuka; @semua tetap terlihat.
+                if (!imeVisible) Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
@@ -1320,7 +1344,7 @@ internal fun GroupRoomPage(
                     Surface(
                         onClick = { showInstructionPresets = !showInstructionPresets },
                         shape = CircleShape,
-                        color = if (showInstructionPresets) {
+                        color = if (!imeVisible && showInstructionPresets) {
                             MuseColors.AccentSoft
                         } else {
                             MuseColors.SurfaceSoft
@@ -1489,7 +1513,7 @@ internal fun GroupRoomPage(
                     }
                 }
 
-                if (showTaskStatus && room.members.isNotEmpty()) {
+                if (!imeVisible && showTaskStatus && room.members.isNotEmpty()) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = MuseColors.SurfaceSoft,
@@ -1695,7 +1719,7 @@ internal fun GroupRoomPage(
                 }
 
                 // Voice call: only the selected (tagged) accounts take part.
-                if (selectedMembers.isNotEmpty() || room.callMemberIds.isNotEmpty()) {
+                if (room.callMemberIds.isNotEmpty() || (!imeVisible && selectedMembers.isNotEmpty())) {
                     val callActive = room.callMemberIds.isNotEmpty()
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -2004,10 +2028,15 @@ internal fun GroupRoomPage(
                         placeholder = {
                             Text(
                                 text = "Ketik @akun atau pesan...",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MuseColors.TextMuted
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MuseColors.TextMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         },
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            lineHeight = 20.sp
+                        ),
                         shape = RoundedCornerShape(16.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = MuseColors.Accent,
@@ -2018,9 +2047,14 @@ internal fun GroupRoomPage(
                             unfocusedTextColor = MuseColors.TextPrimary,
                             cursorColor = MuseColors.Accent
                         ),
-                        maxLines = 4,
+                        minLines = RuangNgopiComposerLayout.MIN_LINES,
+                        maxLines = RuangNgopiComposerLayout.MAX_LINES,
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(
+                                min = RuangNgopiComposerLayout.MIN_HEIGHT_DP.dp,
+                                max = RuangNgopiComposerLayout.MAX_HEIGHT_DP.dp
+                            )
                             .focusRequester(composerFocusRequester)
                     )
 
