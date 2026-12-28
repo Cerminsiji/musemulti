@@ -1382,7 +1382,7 @@ class MuseWebViewManager {
         val isGeneric = cleaned.isBlank() ||
             cleaned.equals("downloadfile.bin", ignoreCase = true) ||
             cleaned.equals("downloadfile", ignoreCase = true) ||
-            cleaned.matches(Regex("^[0-9a-f]{8}-[0-9a-f-]{20,}(\.bin)?$", RegexOption.IGNORE_CASE))
+            cleaned.matches(Regex("^[0-9a-f]{8}-[0-9a-f-]{20,}(\\.bin)?$", RegexOption.IGNORE_CASE))
 
         var baseName = if (isGeneric) {
             "muse_file_${System.currentTimeMillis()}"
