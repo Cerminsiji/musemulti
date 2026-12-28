@@ -2,6 +2,7 @@ package com.museai.container
 
 import com.museai.container.ui.MuseAccount
 import com.museai.container.ui.RuangNgopiComposerLayout
+import com.museai.container.ui.RuangNgopiUiMetrics
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -33,15 +34,15 @@ class WarkopSmokeTest {
     @Test fun updateAssetNamesAcceptGitHubNormalization() {
         assertEquals(
             listOf(
-                "Warkop Muse 1.8.2 signed.APK",
-                "Warkop.Muse.1.8.2.signed.APK"
+                "Warkop Muse 1.8.3 signed.APK",
+                "Warkop.Muse.1.8.3.signed.APK"
             ),
-            GitHubUpdateManager.acceptedAssetNames("1.8.2")
+            GitHubUpdateManager.acceptedAssetNames("1.8.3")
         )
     }
 
     @Test fun composerLayoutFits390DpWithKeyboard() {
-        assertEquals(220, RuangNgopiComposerLayout.textFieldWidthDp(390))
+        assertEquals(230, RuangNgopiComposerLayout.textFieldWidthDp(390))
         assertTrue(RuangNgopiComposerLayout.MIN_HEIGHT_DP >= 56)
         assertEquals(2, RuangNgopiComposerLayout.MIN_LINES)
         assertEquals(4, RuangNgopiComposerLayout.MAX_LINES)
@@ -50,6 +51,20 @@ class WarkopSmokeTest {
         assertTrue(RuangNgopiComposerLayout.isCompact(800, imeVisible = false, composerFocused = true))
         assertTrue(RuangNgopiComposerLayout.isCompact(800, imeVisible = true, composerFocused = false))
         assertFalse(RuangNgopiComposerLayout.isCompact(800, imeVisible = false, composerFocused = false))
+    }
+
+    @Test fun ruangNgopiUiMetricsAreBalanced() {
+        // Kartu grup dan tombol +Grup sama tinggi, pencarian ramping,
+        // tetapi target sentuh utama tetap aman.
+        assertEquals(
+            RuangNgopiUiMetrics.GROUP_CARD_HEIGHT_DP,
+            RuangNgopiUiMetrics.ADD_GROUP_HEIGHT_DP
+        )
+        assertTrue(RuangNgopiUiMetrics.GROUP_CARD_HEIGHT_DP in 48..54)
+        assertTrue(RuangNgopiUiMetrics.SEARCH_HEIGHT_DP in 44..50)
+        assertTrue(RuangNgopiUiMetrics.MEMBER_CHIP_HEIGHT_DP >= 38)
+        assertTrue(RuangNgopiUiMetrics.COMPOSER_ACTION_DP >= 40)
+        assertTrue(RuangNgopiUiMetrics.BOTTOM_NAV_RESERVE_DP < 78)
     }
 
     @Test fun dangerousDownloadNamesBlocked() {

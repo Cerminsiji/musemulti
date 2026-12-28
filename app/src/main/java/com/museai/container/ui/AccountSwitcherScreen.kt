@@ -1944,7 +1944,7 @@ private fun PopupMiniAction(
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(3.dp)
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         Icon(
             imageVector = icon,
@@ -2003,7 +2003,7 @@ private fun EditorialBottomNavBar(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
         color = MuseColors.NavBarBg,
         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
         shadowElevation = 8.dp
@@ -2012,7 +2012,7 @@ private fun EditorialBottomNavBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 18.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -2035,15 +2035,15 @@ private fun EditorialBottomNavBar(
                 shape = CircleShape,
                 color = MuseColors.Accent,
                 modifier = Modifier
-                    .width(64.dp)
-                    .height(44.dp)
+                    .width(56.dp)
+                    .height(40.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Rounded.Add,
                         contentDescription = "Tambah Akun",
                         tint = Color.White,
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             }
@@ -2076,9 +2076,9 @@ private fun BottomNavIconItem(
     val tint = if (selected) MuseColors.NavIconActive else MuseColors.NavIconInactive
     Box(
         modifier = Modifier
-            .width(58.dp)
-            .height(54.dp)
-            .clip(RoundedCornerShape(18.dp))
+            .width(54.dp)
+            .height(48.dp)
+            .clip(RoundedCornerShape(14.dp))
             .background(if (selected) Color.White.copy(alpha = 0.12f) else Color.Transparent)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
@@ -2092,7 +2092,7 @@ private fun BottomNavIconItem(
                     imageVector = icon,
                     contentDescription = label,
                     tint = tint,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(20.dp)
                 )
                 if (badgeCount > 0) {
                     Box(

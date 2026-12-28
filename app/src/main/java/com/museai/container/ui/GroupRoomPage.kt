@@ -57,6 +57,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Reply
@@ -121,6 +122,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -170,7 +172,22 @@ internal object RuangNgopiComposerLayout {
 
     /** Lebar kolom ketik pada layar sempit setelah padding dan tombol aksi. */
     fun textFieldWidthDp(screenWidthDp: Int): Int =
-        screenWidthDp - 24 - 42 - 42 - 44 - 18
+        screenWidthDp - 20 - 40 - 40 - 42 - 18
+}
+
+/** Ukuran visual Ruang Ngopi 1.8.3: ringkas, seimbang, target sentuh aman. */
+internal object RuangNgopiUiMetrics {
+    const val PAGE_PADDING_DP = 16
+    const val GROUP_CARD_HEIGHT_DP = 52
+    const val GROUP_AVATAR_DP = 26
+    const val ADD_GROUP_HEIGHT_DP = 52
+    const val MEMBER_CHIP_HEIGHT_DP = 40
+    const val SEARCH_HEIGHT_DP = 48
+    const val TASK_BUTTON_HEIGHT_DP = 38
+    const val MENTION_CHIP_HEIGHT_DP = 36
+    const val COMPOSER_ACTION_DP = 40
+    const val COMPOSER_SEND_DP = 42
+    const val BOTTOM_NAV_RESERVE_DP = 62
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -533,7 +550,7 @@ internal fun GroupRoomPage(
             .imePadding()
             // Bottom navigation disembunyikan saat keyboard terbuka, jadi
             // ruang 78dp untuknya tidak lagi menekan composer.
-            .padding(bottom = if (compact) 0.dp else 78.dp)
+            .padding(bottom = if (compact) 0.dp else RuangNgopiUiMetrics.BOTTOM_NAV_RESERVE_DP.dp)
     ) {
         // Header, pemilih grup, status anggota, dan pencarian disembunyikan
         // saat keyboard terbuka agar chat + composer mendapat ruang penuh.
@@ -543,7 +560,7 @@ internal fun GroupRoomPage(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -553,7 +570,7 @@ internal fun GroupRoomPage(
             ) {
                 Text(
                     text = room.config.safeRoomDisplayName,
-                    style = MaterialTheme.typography.headlineSmall.copy(fontSize = 23.sp),
+                    style = MaterialTheme.typography.headlineSmall.copy(fontSize = 20.sp, lineHeight = 24.sp),
                     color = MuseColors.TextPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -579,7 +596,7 @@ internal fun GroupRoomPage(
                             room.isConnected -> "Ruang Ngopi • ${room.members.size} anggota aktif • lokal"
                             else -> "Ruang Ngopi • ${room.members.size} anggota • lokal"
                         },
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 14.sp),
                         color = if (room.isConnected) MuseColors.StatusLiveText else MuseColors.TextSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -598,12 +615,12 @@ internal fun GroupRoomPage(
                     color = MuseColors.SurfaceWhite,
                     border = BorderStroke(1.dp, MuseColors.BorderSubtle)
                 ) {
-                    Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
+                    Box(modifier = Modifier.size(34.dp), contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Rounded.Edit,
                             contentDescription = "Ganti nama grup",
                             tint = MuseColors.TextPrimary,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }
@@ -614,7 +631,7 @@ internal fun GroupRoomPage(
                         color = MuseColors.SurfaceWhite,
                         border = BorderStroke(1.dp, MuseColors.BorderSubtle)
                     ) {
-                        Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
+                        Box(modifier = Modifier.size(34.dp), contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Rounded.Refresh,
                                 contentDescription = "Muat ulang grup",
@@ -632,7 +649,7 @@ internal fun GroupRoomPage(
                         color = MuseColors.SurfaceWhite,
                         border = BorderStroke(1.dp, MuseColors.BorderSubtle)
                     ) {
-                        Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
+                        Box(modifier = Modifier.size(34.dp), contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Rounded.DeleteSweep,
                                 contentDescription = "Bersihkan pesan grup",
@@ -650,8 +667,8 @@ internal fun GroupRoomPage(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             room.groups.forEach { group ->
@@ -662,7 +679,7 @@ internal fun GroupRoomPage(
                         room.selectGroup(group.id)
                             .onFailure { localError = it.message }
                     },
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(14.dp),
                     color = if (isActive) accent.copy(alpha = 0.16f) else MuseColors.SurfaceWhite,
                     border = BorderStroke(
                         if (isActive) 2.dp else 1.dp,
@@ -670,13 +687,15 @@ internal fun GroupRoomPage(
                     )
                 ) {
                     Row(
-                        modifier = Modifier.padding(start = 8.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                        modifier = Modifier
+                            .height(RuangNgopiUiMetrics.GROUP_CARD_HEIGHT_DP.dp)
+                            .padding(start = 7.dp, end = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(30.dp)
+                                .size(RuangNgopiUiMetrics.GROUP_AVATAR_DP.dp)
                                 .clip(CircleShape)
                                 .background(accent),
                             contentAlignment = Alignment.Center
@@ -685,20 +704,26 @@ internal fun GroupRoomPage(
                                 text = group.safeName.take(1).uppercase(),
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp
+                                fontSize = 12.sp
                             )
                         }
                         Column {
                             Text(
                                 text = group.safeName,
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontSize = 13.sp,
+                                    lineHeight = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
                                 color = MuseColors.TextPrimary,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 128.dp)
                             )
                             Text(
                                 text = "${group.memberAccountIds.size} anggota" +
                                     if (isActive) " • aktif" else "",
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp),
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp, lineHeight = 12.sp),
                                 color = MuseColors.TextSecondary,
                                 maxLines = 1
                             )
@@ -712,7 +737,7 @@ internal fun GroupRoomPage(
                                 Icons.Rounded.Edit,
                                 contentDescription = "Edit grup ${group.safeName}",
                                 tint = MuseColors.TextSecondary,
-                                modifier = Modifier.padding(6.dp).size(15.dp)
+                                modifier = Modifier.padding(5.dp).size(14.dp)
                             )
                         }
                     }
@@ -720,17 +745,24 @@ internal fun GroupRoomPage(
             }
             Surface(
                 onClick = { openCreateGroup() },
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(14.dp),
                 color = MuseColors.Accent,
                 border = BorderStroke(1.dp, MuseColors.Accent)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                    modifier = Modifier
+                        .height(RuangNgopiUiMetrics.ADD_GROUP_HEIGHT_DP.dp)
+                        .padding(horizontal = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(Icons.Rounded.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
-                    Text("Grup", color = Color.White, fontWeight = FontWeight.Bold)
+                    Icon(Icons.Rounded.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    Text(
+                        "Grup",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp)
+                    )
                 }
             }
         }
@@ -740,8 +772,8 @@ internal fun GroupRoomPage(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 18.dp, vertical = 3.dp),
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    .padding(horizontal = 16.dp, vertical = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Surface(
@@ -757,7 +789,9 @@ internal fun GroupRoomPage(
                     color = MuseColors.Accent
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .height(RuangNgopiUiMetrics.MEMBER_CHIP_HEIGHT_DP.dp)
+                            .padding(horizontal = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
@@ -765,12 +799,13 @@ internal fun GroupRoomPage(
                             Icons.Rounded.WbSunny,
                             contentDescription = null,
                             tint = Color.White,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(14.dp)
                         )
                         Text(
                             "Bangunkan grup",
                             color = Color.White,
                             style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             ),
                             maxLines = 1
@@ -794,25 +829,33 @@ internal fun GroupRoomPage(
                         border = BorderStroke(1.dp, MuseColors.BorderSubtle)
                     ) {
                         Row(
-                            modifier = Modifier.padding(start = 5.dp, end = 10.dp, top = 5.dp, bottom = 5.dp),
+                            modifier = Modifier
+                                .height(RuangNgopiUiMetrics.MEMBER_CHIP_HEIGHT_DP.dp)
+                                .padding(start = 5.dp, end = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             AccountAvatar(
                                 account = member.account,
-                                size = 24.dp,
+                                size = 22.dp,
                                 showLiveDot = status.startsWith("Siap")
                             )
                             Column {
                                 Text(
                                     member.account.label,
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 12.sp,
+                                        lineHeight = 14.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ),
                                     color = MuseColors.TextPrimary,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 96.dp)
                                 )
                                 Text(
                                     status,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 9.sp),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 9.sp, lineHeight = 11.sp),
                                     color = MuseColors.TextSecondary,
                                     maxLines = 1
                                 )
@@ -831,45 +874,77 @@ internal fun GroupRoomPage(
         }
 
         if (room.messages.isNotEmpty()) {
-            OutlinedTextField(
-                value = messageSearchQuery,
-                onValueChange = { messageSearchQuery = it.take(100) },
-                singleLine = true,
-                placeholder = { Text("Cari pesan atau pengirim...") },
-                leadingIcon = {
-                    Icon(Icons.Rounded.Search, contentDescription = null, tint = MuseColors.TextMuted)
-                },
-                trailingIcon = {
-                    if (messageSearchQuery.isNotBlank()) {
-                        Surface(onClick = { messageSearchQuery = "" }, shape = CircleShape, color = MuseColors.SurfaceSoft) {
-                            Icon(
-                                Icons.Rounded.Close,
-                                contentDescription = "Bersihkan pencarian",
-                                tint = MuseColors.TextSecondary,
-                                modifier = Modifier.padding(6.dp).size(16.dp)
-                            )
-                        }
-                    }
-                },
-                shape = RoundedCornerShape(18.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MuseColors.SurfaceWhite,
-                    unfocusedContainerColor = MuseColors.SurfaceWhite,
-                    focusedBorderColor = MuseColors.AccentBorder,
-                    unfocusedBorderColor = MuseColors.BorderSubtle,
-                    focusedTextColor = MuseColors.TextPrimary,
-                    unfocusedTextColor = MuseColors.TextPrimary
-                ),
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MuseColors.SurfaceWhite,
+                border = BorderStroke(1.dp, MuseColors.BorderSubtle),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 4.dp)
-            )
+                    .padding(horizontal = 16.dp, vertical = 3.dp)
+                    .height(RuangNgopiUiMetrics.SEARCH_HEIGHT_DP.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(start = 12.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = MuseColors.TextMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (messageSearchQuery.isEmpty()) {
+                            Text(
+                                text = "Cari pesan atau pengirim...",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+                                color = MuseColors.TextMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = messageSearchQuery,
+                            onValueChange = { messageSearchQuery = it.take(100) },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 13.sp,
+                                color = MuseColors.TextPrimary
+                            ),
+                            cursorBrush = SolidColor(MuseColors.Accent),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    if (messageSearchQuery.isNotBlank()) {
+                        Surface(
+                            onClick = { messageSearchQuery = "" },
+                            shape = CircleShape,
+                            color = MuseColors.SurfaceSoft
+                        ) {
+                            Box(
+                                modifier = Modifier.size(32.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = "Bersihkan pencarian",
+                                    tint = MuseColors.TextSecondary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             if (messageSearchQuery.isNotBlank()) {
                 Text(
                     text = "${visibleMessages.size} pesan ditemukan",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                     color = MuseColors.TextSecondary,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp)
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 1.dp)
                 )
             }
         }
@@ -880,7 +955,7 @@ internal fun GroupRoomPage(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 4.dp),
+                .padding(horizontal = 16.dp, vertical = 3.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -890,12 +965,21 @@ internal fun GroupRoomPage(
                 color = if (showInstructionPresets) MuseColors.AccentSoft else MuseColors.SurfaceSoft,
                 border = BorderStroke(1.dp, if (showInstructionPresets) MuseColors.Accent else MuseColors.BorderSubtle)
             ) {
-                Text(
-                    "Template tugas",
-                    color = MuseColors.TextPrimary,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .height(RuangNgopiUiMetrics.TASK_BUTTON_HEIGHT_DP.dp)
+                        .padding(horizontal = 11.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "Template tugas",
+                        color = MuseColors.TextPrimary,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    )
+                }
             }
             Surface(
                 onClick = { showTaskStatus = !showTaskStatus },
@@ -903,16 +987,26 @@ internal fun GroupRoomPage(
                 color = if (showTaskStatus) MuseColors.AccentSoft else MuseColors.SurfaceSoft,
                 border = BorderStroke(1.dp, if (showTaskStatus) MuseColors.Accent else MuseColors.BorderSubtle)
             ) {
-                Text(
-                    "Status tugas" + if (room.activeDispatchAccountIds.isNotEmpty()) {
-                        " • ${room.activeDispatchAccountIds.size} jalan"
-                    } else {
-                        ""
-                    },
-                    color = MuseColors.TextPrimary,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .height(RuangNgopiUiMetrics.TASK_BUTTON_HEIGHT_DP.dp)
+                        .padding(horizontal = 11.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "Status tugas" + if (room.activeDispatchAccountIds.isNotEmpty()) {
+                            " • ${room.activeDispatchAccountIds.size} jalan"
+                        } else {
+                            ""
+                        },
+                        color = MuseColors.TextPrimary,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        maxLines = 1
+                    )
+                }
             }
         }
 
@@ -995,8 +1089,8 @@ internal fun GroupRoomPage(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (room.isLoadingMessages && room.messages.isEmpty()) {
                     item(key = "loading_space") {
@@ -1192,14 +1286,14 @@ internal fun GroupRoomPage(
         Surface(
             color = MuseColors.SurfaceWhite,
             border = BorderStroke(1.dp, MuseColors.BorderSubtle),
-            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = if (compact) 6.dp else 10.dp),
-                verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 8.dp)
+                    .padding(horizontal = 10.dp, vertical = if (compact) 6.dp else 8.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 7.dp)
             ) {
                 // Swipe-to-reply active banner
                 val replyTarget = room.replyingTo
@@ -1293,10 +1387,9 @@ internal fun GroupRoomPage(
                             )
                         ) {
                             Row(
-                                modifier = Modifier.padding(
-                                    horizontal = 13.dp,
-                                    vertical = 8.dp
-                                ),
+                                modifier = Modifier
+                                    .height(RuangNgopiUiMetrics.MENTION_CHIP_HEIGHT_DP.dp)
+                                    .padding(horizontal = 11.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
@@ -1304,12 +1397,13 @@ internal fun GroupRoomPage(
                                     Icons.Rounded.Groups,
                                     contentDescription = null,
                                     tint = if (everyoneActive) Color.White else MuseColors.Accent,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(15.dp)
                                 )
                                 Text(
                                     "@semua",
                                     color = if (everyoneActive) Color.White else MuseColors.AccentText,
                                     style = MaterialTheme.typography.labelLarge.copy(
+                                        fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                 )
@@ -1354,18 +1448,15 @@ internal fun GroupRoomPage(
                                 )
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(
-                                        start = 5.dp,
-                                        end = 10.dp,
-                                        top = 5.dp,
-                                        bottom = 5.dp
-                                    ),
+                                    modifier = Modifier
+                                        .height(RuangNgopiUiMetrics.MENTION_CHIP_HEIGHT_DP.dp)
+                                        .padding(start = 5.dp, end = 9.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
                                     AccountAvatar(
                                         account = member.account,
-                                        size = 20.dp,
+                                        size = 19.dp,
                                         showLiveDot = member.account.id in warmAccountIds
                                     )
                                     Text(
@@ -1996,14 +2087,14 @@ internal fun GroupRoomPage(
                         enabled = room.members.isNotEmpty() && !isRecordingVoice,
                         shape = CircleShape,
                         color = MuseColors.AccentSoft,
-                        modifier = Modifier.size(42.dp)
+                        modifier = Modifier.size(RuangNgopiUiMetrics.COMPOSER_ACTION_DP.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Rounded.AlternateEmail,
                                 contentDescription = "Pilih akun Muse (@)",
                                 tint = MuseColors.Accent,
-                                modifier = Modifier.size(19.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
@@ -2016,14 +2107,14 @@ internal fun GroupRoomPage(
                         enabled = !room.isSending && !isRecordingVoice,
                         shape = CircleShape,
                         color = if (room.pendingAttachments.isNotEmpty()) MuseColors.Accent else MuseColors.AccentSoft,
-                        modifier = Modifier.size(42.dp)
+                        modifier = Modifier.size(RuangNgopiUiMetrics.COMPOSER_ACTION_DP.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Rounded.AttachFile,
                                 contentDescription = "Lampirkan file",
                                 tint = if (room.pendingAttachments.isNotEmpty()) Color.White else MuseColors.Accent,
-                                modifier = Modifier.size(19.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
@@ -2038,16 +2129,17 @@ internal fun GroupRoomPage(
                         placeholder = {
                             Text(
                                 text = "Ketik @akun atau pesan...",
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
                                 color = MuseColors.TextMuted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         },
                         textStyle = MaterialTheme.typography.bodyMedium.copy(
-                            lineHeight = 20.sp
+                            fontSize = 14.sp,
+                            lineHeight = 19.sp
                         ),
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(14.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = MuseColors.Accent,
                             unfocusedBorderColor = MuseColors.BorderStrong,
@@ -2101,7 +2193,7 @@ internal fun GroupRoomPage(
                         enabled = !room.isSending,
                         shape = CircleShape,
                         color = if (isRecordingVoice) MuseColors.StatusDanger else MuseColors.Accent,
-                        modifier = Modifier.size(44.dp)
+                        modifier = Modifier.size(RuangNgopiUiMetrics.COMPOSER_SEND_DP.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             if (room.isSending) {
@@ -2615,13 +2707,13 @@ private fun SpaceMessageBubble(
 
     if (isUser) {
         Surface(
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(16.dp),
             color = Color(0xFF1E1D1B),
             border = BorderStroke(1.dp, Color(0xFF2E2C28)),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Row(
@@ -2689,7 +2781,10 @@ private fun SpaceMessageBubble(
                 SelectionContainer {
                     Text(
                         text = message.text,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp
+                        ),
                         color = Color.White
                     )
                 }
@@ -2697,7 +2792,7 @@ private fun SpaceMessageBubble(
         }
     } else {
         EditorialCard(
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(16.dp),
             containerColor = MuseColors.SurfaceWhite,
             borderColor = MuseColors.BorderSubtle,
             modifier = Modifier.fillMaxWidth()
@@ -2705,8 +2800,8 @@ private fun SpaceMessageBubble(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2714,11 +2809,11 @@ private fun SpaceMessageBubble(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (matchedAccount != null) {
-                        AccountAvatar(account = matchedAccount, size = 28.dp)
+                        AccountAvatar(account = matchedAccount, size = 26.dp)
                     } else {
                         Box(
                             modifier = Modifier
-                                .size(28.dp)
+                                .size(26.dp)
                                 .clip(CircleShape)
                                 .background(MuseColors.AccentSoft),
                             contentAlignment = Alignment.Center
@@ -2732,7 +2827,7 @@ private fun SpaceMessageBubble(
                     }
                     Text(
                         text = message.sender,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
                         color = MuseColors.TextPrimary,
                         modifier = Modifier.weight(1f),
                         maxLines = 1,
@@ -2792,7 +2887,10 @@ private fun SpaceMessageBubble(
                 SelectionContainer {
                     Text(
                         text = message.text,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp
+                        ),
                         color = MuseColors.TextPrimary
                     )
                 }
