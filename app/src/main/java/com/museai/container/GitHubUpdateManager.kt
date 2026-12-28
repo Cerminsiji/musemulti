@@ -15,7 +15,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.invokeOnCancellation
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -235,7 +234,7 @@ object GitHubUpdateManager {
             // benar-benar menghentikan unduhan saat itu juga.
             val cancelHandle = currentCoroutineContext()[
                 Job
-            ]?.invokeOnCancellation { runCatching { conn.disconnect() } }
+            ]?.invokeOnCompletion { cause -> if (cause is CancellationException) runCatching { conn.disconnect() } }
             val code = try {
                 conn.responseCode
             } catch (e: Exception) {
@@ -270,7 +269,7 @@ object GitHubUpdateManager {
     ): ByteArray {
         val cancelHandle = currentCoroutineContext()[
             Job
-        ]?.invokeOnCancellation { runCatching { conn.disconnect() } }
+        ]?.invokeOnCompletion { cause -> if (cause is CancellationException) runCatching { conn.disconnect() } }
         try {
         conn.inputStream.use { input ->
             val out = ByteArrayOutputStream()
@@ -577,7 +576,7 @@ object GitHubUpdateManager {
             var lastPct = -1
             val cancelHandle = currentCoroutineContext()[
                 Job
-            ]?.invokeOnCancellation { runCatching { conn.disconnect() } }
+            ]?.invokeOnCompletion { cause -> if (cause is CancellationException) runCatching { conn.disconnect() } }
             try {
             conn.inputStream.use { input ->
                 FileOutputStream(partFile).use { output ->
