@@ -1356,7 +1356,7 @@ class MuseWebViewManager {
         if (MuseSecurityPolicy.isDangerousMimeType(normalizedMime)) return null
         val cleaned = rawName.trim()
             .substringAfterLast('/')
-            .substringAfterLast('\')
+            .substringAfterLast('\\')
             .replace(Regex("[\\/:*?\"<>|\u0000-\u001F]+"), "_")
             .trim()
             .trimStart('.')
