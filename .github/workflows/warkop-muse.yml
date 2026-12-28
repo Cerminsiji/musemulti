@@ -186,14 +186,21 @@ jobs:
               return {a.get("name") for a in (rel.get("assets") or [])}
 
 
-          def is_complete(rel):
+          def has_complete_assets(rel):
               names = asset_names(rel)
+              normalized = apk_name.replace(" ", ".")
+              return (
+                  {apk_name, f"{apk_name}.sha256"}.issubset(names)
+                  or {normalized, f"{normalized}.sha256"}.issubset(names)
+              )
+
+
+          def is_complete(rel):
               return (
                   rel is not None
                   and not rel.get("draft")
                   and not rel.get("prerelease")
-                  and apk_name in names
-                  and f"{apk_name}.sha256" in names
+                  and has_complete_assets(rel)
               )
 
 
@@ -463,7 +470,7 @@ jobs:
             echo "- Source branch: \`build-apk\`"
             echo "- Commit: \`$TARGET_SHA\`"
             echo "- Signing: keystore persisten (workflow gagal tanpa keempat signing secrets, tidak ada fallback debug)"
-            echo "- Asset rilis persis \`Warkop Muse $VERSION_NAME signed.APK\` beserta file \`.sha256\` pendampingnya."
+            echo "- Asset rilis \`Warkop Muse $VERSION_NAME signed.APK\` beserta file \`.sha256\` pendampingnya; GitHub dapat menormalisasi spasi nama asset menjadi titik."
             echo "- Tag dan Release ini dibuat otomatis oleh workflow gabungan Warkop Muse dari push branch \`build-apk\`."
             echo
             if [ -n "$PREV_TAG" ]; then
@@ -543,14 +550,21 @@ jobs:
               return {a.get("name") for a in (rel.get("assets") or [])}
 
 
-          def is_complete(rel):
+          def has_complete_assets(rel):
               names = asset_names(rel)
+              normalized = apk_name.replace(" ", ".")
+              return (
+                  {apk_name, f"{apk_name}.sha256"}.issubset(names)
+                  or {normalized, f"{normalized}.sha256"}.issubset(names)
+              )
+
+
+          def is_complete(rel):
               return (
                   rel is not None
                   and not rel.get("draft")
                   and not rel.get("prerelease")
-                  and apk_name in names
-                  and f"{apk_name}.sha256" in names
+                  and has_complete_assets(rel)
               )
 
 
@@ -595,9 +609,7 @@ jobs:
           else:
               print(f"Release {tag} belum lengkap; asset diunggah ulang (--clobber).")
 
-          if release is not None and not {apk_name, f"{apk_name}.sha256"}.issubset(
-              asset_names(release)
-          ):
+          if release is not None and not has_complete_assets(release):
               # Upload gagal di tengah meninggalkan draft, bukan latest
               # kosong. Run berikutnya masuk jalur perbaikan yang sama.
               proc = run(
@@ -618,7 +630,7 @@ jobs:
               print(f"::error::Release {tag} tidak ditemukan setelah pembuatan draft.")
               sys.exit(1)
           names = asset_names(release)
-          if apk_name not in names or f"{apk_name}.sha256" not in names:
+          if not has_complete_assets(release):
               print(
                   f"::error::Asset Release {tag} belum lengkap: {sorted(names)}. "
                   "Release dibiarkan draft, belum diterbitkan sebagai latest."
