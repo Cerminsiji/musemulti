@@ -34,15 +34,15 @@ class WarkopSmokeTest {
     @Test fun updateAssetNamesAcceptGitHubNormalization() {
         assertEquals(
             listOf(
-                "Warkop Muse 1.8.4 signed.APK",
-                "Warkop.Muse.1.8.4.signed.APK"
+                "Warkop Muse 1.8.5 signed.APK",
+                "Warkop.Muse.1.8.5.signed.APK"
             ),
-            GitHubUpdateManager.acceptedAssetNames("1.8.4")
+            GitHubUpdateManager.acceptedAssetNames("1.8.5")
         )
     }
 
     @Test fun composerLayoutFits390DpWithKeyboard() {
-        assertEquals(230, RuangNgopiComposerLayout.textFieldWidthDp(390))
+        assertEquals(276, RuangNgopiComposerLayout.textFieldWidthDp(390))
         assertTrue(RuangNgopiComposerLayout.MIN_HEIGHT_DP >= 56)
         assertEquals(2, RuangNgopiComposerLayout.MIN_LINES)
         assertEquals(4, RuangNgopiComposerLayout.MAX_LINES)

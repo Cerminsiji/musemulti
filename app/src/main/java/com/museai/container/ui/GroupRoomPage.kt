@@ -176,7 +176,7 @@ internal object RuangNgopiComposerLayout {
 
     /** Lebar kolom ketik pada layar sempit setelah padding dan tombol aksi. */
     fun textFieldWidthDp(screenWidthDp: Int): Int =
-        screenWidthDp - 20 - 40 - 40 - 42 - 18
+        screenWidthDp - 20 - 40 - 42 - 12
 }
 
 /** Ukuran visual Ruang Ngopi 1.8.3: ringkas, seimbang, target sentuh aman. */
@@ -2080,29 +2080,6 @@ internal fun GroupRoomPage(
                     verticalAlignment = Alignment.Bottom,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Surface(
-                        onClick = {
-                            if (room.activeMentionQuery() == null) {
-                                val sep = if (room.draft.isEmpty() || room.draft.endsWith(" ")) "" else " "
-                                room.draft = "${room.draft}$sep@"
-                            }
-                            localError = null
-                        },
-                        enabled = room.members.isNotEmpty() && !isRecordingVoice,
-                        shape = CircleShape,
-                        color = MuseColors.AccentSoft,
-                        modifier = Modifier.size(RuangNgopiUiMetrics.COMPOSER_ACTION_DP.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.AlternateEmail,
-                                contentDescription = "Pilih akun Muse (@)",
-                                tint = MuseColors.Accent,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-
                     Surface(
                         onClick = {
                             runCatching { attachFilesLauncher.launch(arrayOf("*/*")) }
