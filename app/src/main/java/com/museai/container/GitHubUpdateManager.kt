@@ -35,7 +35,7 @@ data class AppUpdateInfo(
     val apkUrl: String,
     val apkSizeBytes: Long,
     val releasePageUrl: String,
-    /** Nama asset persis, pola "Warkop Muse <versi> signed.APK". */
+    /** Nama asset GitHub; spasi dapat ternormalisasi menjadi titik. */
     val assetName: String = "",
     /** URL asset pendamping "<assetName>.sha256", kosong bila tidak ada. */
     val sha256Url: String = "",
@@ -59,8 +59,9 @@ sealed interface UpdateCheckResult {
  * - Hanya HTTPS ke host GitHub yang dikenal; redirect dibatasi dan setiap
  *   lompatan divalidasi ulang, jadi tidak bisa downgrade ke HTTP atau
  *   dialihkan ke host lain.
- * - Hanya asset bernama persis "Warkop Muse <versi> signed.APK" sesuai tag
- *   yang diterima, bukan file .apk pertama yang ditemukan.
+ * - Hanya asset "Warkop Muse <versi> signed.APK" sesuai tag yang
+ *   diterima, termasuk bentuk ternormalisasi GitHub
+ *   "Warkop.Muse.<versi>.signed.APK", bukan file .apk pertama.
  * - Sebelum installer dibuka, APK diverifikasi: ukuran sama dengan asset
  *   GitHub, SHA-256 sama bila tersedia, package sama, versionCode lebih
  *   baru dari yang terpasang, versionName sama dengan tag, dan sertifikat
@@ -99,6 +100,12 @@ object GitHubUpdateManager {
 
     private val TAG_REGEX = Regex("""^v(\d+(?:\.\d+)+)$""")
     private val SHA256_REGEX = Regex("""^[0-9a-fA-F]{64}$""")
+
+    /** Nama asset yang sah: bentuk spasi dan normalisasi titik GitHub. */
+    internal fun acceptedAssetNames(version: String): List<String> = listOf(
+        "Warkop Muse $version signed.APK",
+        "Warkop.Muse.$version.signed.APK"
+    )
 
     // ------------------------------------------------------------------
     // Info aplikasi terpasang
@@ -345,41 +352,41 @@ object GitHubUpdateManager {
                 return UpdateCheckResult.UpToDate(currentVersion)
             }
 
-            // Asset harus persis pola nama rilis untuk versi tag ini.
-            val assetName = "Warkop Muse $latestVersion signed.APK"
-            val sha256Name = "$assetName.sha256"
-            var apkUrl = ""
-            var apkSize = 0L
-            var apiDigest = ""
-            var sha256Url = ""
-            var sha256Size = 0L
-
+            // GitHub menormalisasi spasi nama asset Release menjadi titik.
+            // Terima hanya pasangan APK/.sha256 dari salah satu bentuk sah.
+            val acceptedNames = acceptedAssetNames(latestVersion)
+            val assetsByName = mutableMapOf<String, JSONObject>()
             val assets = json.optJSONArray("assets")
             if (assets != null) {
                 for (i in 0 until assets.length()) {
                     val item = assets.optJSONObject(i) ?: continue
-                    when (item.optString("name", "")) {
-                        assetName -> {
-                            apkUrl = item.optString("browser_download_url", "").trim()
-                            apkSize = item.optLong("size", 0L)
-                            val digest = item.optString("digest", "").trim()
-                                .removePrefix("sha256:")
-                            if (SHA256_REGEX.matches(digest)) {
-                                apiDigest = digest.lowercase(Locale.ROOT)
-                            }
-                        }
-                        sha256Name -> {
-                            sha256Url = item.optString("browser_download_url", "").trim()
-                            sha256Size = item.optLong("size", 0L)
-                        }
+                    val name = item.optString("name", "")
+                    if (name in acceptedNames || acceptedNames.any { name == "$it.sha256" }) {
+                        assetsByName[name] = item
                     }
                 }
             }
+            // Bentuk titik adalah yang benar-benar disimpan GitHub; bentuk
+            // spasi dipertahankan untuk rilis/asset lama yang belum ternormalisasi.
+            val assetName = acceptedNames.lastOrNull { assetsByName.containsKey(it) }
+                ?: acceptedNames.first()
+            val apkAsset = assetsByName[assetName]
+            val shaAsset = assetsByName["$assetName.sha256"]
+            val apkUrl = apkAsset?.optString("browser_download_url", "")?.trim().orEmpty()
+            val apkSize = apkAsset?.optLong("size", 0L) ?: 0L
+            val digest = apkAsset?.optString("digest", "")?.trim()
+                ?.removePrefix("sha256:").orEmpty()
+            val apiDigest = if (SHA256_REGEX.matches(digest)) {
+                digest.lowercase(Locale.ROOT)
+            } else ""
+            val sha256Url = shaAsset?.optString("browser_download_url", "")?.trim().orEmpty()
+            val sha256Size = shaAsset?.optLong("size", 0L) ?: 0L
 
             if (apkUrl.isEmpty()) {
                 return UpdateCheckResult.Error(
-                    "Rilis $tag tidak berisi asset persis \"$assetName\"; " +
-                        "file APK lain tidak ditawarkan sebagai update"
+                    "Rilis $tag tidak berisi asset sah " +
+                        acceptedNames.joinToString(" atau ") { "\"$it\"" } +
+                        "; file APK lain tidak ditawarkan sebagai update"
                 )
             }
             if (apkSize <= 0L) {
@@ -465,14 +472,17 @@ object GitHubUpdateManager {
         info: AppUpdateInfo,
         onProgress: (Int) -> Unit
     ): Result<File> {
-        val expectedAssetName = "Warkop Muse ${info.latestVersion} signed.APK"
-        if (info.assetName.isNotEmpty() && info.assetName != expectedAssetName) {
+        val acceptedNames = acceptedAssetNames(info.latestVersion)
+        if (info.assetName.isNotEmpty() && info.assetName !in acceptedNames) {
             return Result.failure(
                 IllegalStateException(
-                    "Nama asset \"${info.assetName}\" tidak sesuai pola \"$expectedAssetName\""
+                    "Nama asset \"${info.assetName}\" tidak sesuai pola " +
+                        acceptedNames.joinToString(" atau ")
                 )
             )
         }
+        // Nama file lokal selalu bentuk spasi yang diminta Fatih.
+        val expectedAssetName = acceptedNames.first()
         val updatesDir = File(context.cacheDir, "updates")
         val partFile = File(updatesDir, "$expectedAssetName.part")
         val finalFile = File(updatesDir, expectedAssetName)
@@ -541,7 +551,8 @@ object GitHubUpdateManager {
             val remainder = text.removePrefix(hash).trim().removePrefix("*").trim()
             if (remainder.isNotEmpty()) {
                 val namedFile = remainder.substringAfterLast('/')
-                if (namedFile != assetName) {
+                val acceptedShaNames = setOf(assetName, assetName.replace(" ", "."))
+                if (namedFile !in acceptedShaNames) {
                     error(
                         "File .sha256 menyebut \"$namedFile\", bukan \"$assetName\"; " +
                             "update ditolak"

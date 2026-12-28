@@ -29,6 +29,16 @@ class WarkopSmokeTest {
         assertFalse(MuseSecurityPolicy.isMuseHost("fakemuse.ai"))
     }
 
+    @Test fun updateAssetNamesAcceptGitHubNormalization() {
+        assertEquals(
+            listOf(
+                "Warkop Muse 1.8.1 signed.APK",
+                "Warkop.Muse.1.8.1.signed.APK"
+            ),
+            GitHubUpdateManager.acceptedAssetNames("1.8.1")
+        )
+    }
+
     @Test fun dangerousDownloadNamesBlocked() {
         assertTrue(MuseSecurityPolicy.isDangerousFileName("update.apk"))
         assertTrue(MuseSecurityPolicy.isDangerousFileName("page.html"))
