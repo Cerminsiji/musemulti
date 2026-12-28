@@ -1,6 +1,7 @@
 package com.museai.container
 
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.app.DownloadManager
 import android.content.ContentValues
 import android.content.Context
@@ -51,6 +52,57 @@ import java.util.concurrent.ThreadFactory
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
+/** RAM pressure for the warm-WebView budget (1.8.0). */
+enum class RamWarningState { NONE, WARNING, CRITICAL }
+
+/**
+ * Device-memory based warm budget. [requestedMaxWarm] is what the user
+ * picked in settings; [effectiveMaxWarm] is what eviction actually
+ * enforces after the device cap. They differ on low-RAM devices or
+ * under memory pressure, and [warning] tells the UI to say so.
+ */
+data class RamBudget(
+    val totalMemBytes: Long,
+    val availMemBytes: Long,
+    val lowMemory: Boolean,
+    val isLowRamDevice: Boolean,
+    val requestedMaxWarm: Int,
+    val recommendedMaxWarm: Int,
+    val effectiveMaxWarm: Int,
+    val warning: RamWarningState
+)
+
+/** Per-account health for monitor/diagnostics UI (1.8.0). */
+enum class AccountHealthState {
+    /** Warm, on a trusted Muse page, awake: usable right now. */
+    READY,
+    /** Warm but paused or still loading. */
+    WARM,
+    /** No live WebView; profile/cookies survive, wake on demand. */
+    SLEEPING,
+    /** Session expired or no Muse cookie: needs login first. */
+    NOT_LOGGED_IN,
+    /** Renderer died; WebView must be recreated. */
+    RENDERER_DEAD
+}
+
+data class AccountHealth(
+    val accountId: String,
+    val state: AccountHealthState,
+    val isWarm: Boolean,
+    val isForeground: Boolean,
+    val isPinned: Boolean,
+    val isProtectedGroupMember: Boolean,
+    val isPaused: Boolean,
+    val isOnTrustedMusePage: Boolean,
+    /** Null when the caller did not supply cookie information. */
+    val hasMuseCookie: Boolean?,
+    val lastRendererGoneAtMs: Long?,
+    val warmCount: Int,
+    val effectiveMaxWarm: Int,
+    val ramWarning: RamWarningState
+)
+
 class MuseWebViewManager {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val cachedWebViews = LinkedHashMap<String, WebView>(4, 0.75f, true)
@@ -75,6 +127,39 @@ class MuseWebViewManager {
     private val trustedMuseAccounts: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val rendererGoneAccountIdSet: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val lastRendererGoneAtMs = ConcurrentHashMap<String, Long>()
+
+    /** Accounts whose WebView we have onPause()d; resume only these. */
+    private val pausedAccountIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /** Accounts currently hosted in the background host. */
+    private val backgroundAccountIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /** Accounts whose page already has the observer JS for this load. */
+    private val observerInjectedAccountIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /** Accounts that reported an expired session and have not recovered. */
+    private val sessionExpiredAccountIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /** Accounts with a main-frame load in flight. */
+    private val loadingAccountIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /**
+     * Accounts whose event callbacks belong to the foreground page.
+     * Background preparation must never overwrite them (1.8.0): the group
+     * warm-up path registers callbacks before it knows the account is the
+     * one on screen, which used to silently replace the foreground
+     * page's identity/session/unread handlers.
+     */
+    private val foregroundEventCallbackOwners: MutableSet<String> =
+        ConcurrentHashMap.newKeySet()
+    /** Last sanitized URL persisted per account, to skip repeat writes. */
+    private val lastSavedUrlByAccount = ConcurrentHashMap<String, String>()
+
+    /**
+     * Whether the app itself is in the foreground. The UI should mirror
+     * onResume/onPause here; camera/mic requests are denied while false
+     * and any pending request is dropped the moment it flips to false.
+     */
+    var isAppInForeground: Boolean = true
+        set(value) {
+            field = value
+            if (!value) denyAllPendingPermissions()
+        }
 
     /**
      * Called when the system cancels a pending camera/mic request so the UI
@@ -108,38 +193,179 @@ class MuseWebViewManager {
     private val downloadSessions = ConcurrentHashMap<String, BlobDownloadSession>()
     private val downloadStartTimesMs = ConcurrentHashMap<String, ArrayDeque<Long>>()
 
-    var maxWarmWebViews: Int = DEFAULT_MAX_WARM_WEBVIEWS
+    /** What the user asked for in settings (1..4), before the RAM cap. */
+    var requestedMaxWarmWebViews: Int = DEFAULT_MAX_WARM_WEBVIEWS
+        private set
+
+    /** Device-memory cap from [applySmartRamLimit]; null until applied. */
+    @Volatile
+    private var ramCapMaxWarm: Int? = null
+
+    @Volatile
+    private var lastRamBudget: RamBudget? = null
+
+    /**
+     * Effective warm cap that eviction enforces: the user's setting
+     * lowered by the device RAM cap when one is known. Setting it (from
+     * settings) updates the requested value and trims immediately.
+     */
+    var maxWarmWebViews: Int
+        get() = minOf(requestedMaxWarmWebViews, ramCapMaxWarm ?: requestedMaxWarmWebViews)
+            .coerceIn(1, 4)
         set(value) {
-            field = value.coerceIn(1, 4)
+            requestedMaxWarmWebViews = value.coerceIn(1, 4)
             trimWarmWebViews()
         }
 
-    /** Active-group members are evicted only after non-members. */
-    var protectedAccountIds: Set<String> = emptySet()
-        set(value) {
-            field = value
-            trimWarmWebViews()
+    /** Latest RAM warning, from the last budget check or live overflow. */
+    val ramWarningState: RamWarningState
+        get() = lastRamBudget?.warning
+            ?: if (isWarmLimitExceeded) RamWarningState.WARNING else RamWarningState.NONE
+
+    /**
+     * Compute the smart warm budget from device memory and apply it as a
+     * cap (never above the user's setting). Call at startup and when the
+     * app returns to the foreground; safe to call repeatedly — the cap
+     * can rise again when memory recovers because the requested value is
+     * kept separately. Returns the budget so the UI can warn honestly
+     * when the effective cap is below what the user picked.
+     */
+    fun applySmartRamLimit(context: Context): RamBudget {
+        val budget = ramBudget(context)
+        ramCapMaxWarm = budget.recommendedMaxWarm
+        lastRamBudget = budget.copy(effectiveMaxWarm = maxWarmWebViews)
+        trimWarmWebViews()
+        return lastRamBudget!!
+    }
+
+    /** Current RAM budget without applying it. */
+    fun ramBudget(context: Context): RamBudget {
+        val activityManager =
+            context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE)
+                as? ActivityManager
+        val info = ActivityManager.MemoryInfo()
+        val read = activityManager != null &&
+            runCatching { activityManager.getMemoryInfo(info) }.isSuccess
+        val total = if (read) info.totalMem else 0L
+        val avail = if (read) info.availMem else 0L
+        val lowMemory = read && info.lowMemory
+        val lowRamDevice = activityManager?.isLowRamDevice == true
+        val gib = 1024L * 1024L * 1024L
+        var recommended = when {
+            total <= 0L -> DEFAULT_MAX_WARM_WEBVIEWS
+            total < 2 * gib -> 1
+            total < 7 * gib / 2 -> 2
+            total < 6 * gib -> 3
+            else -> 4
         }
-    /** Accounts in a live turn/call/foreground must never be evicted. */
+        if (lowRamDevice) recommended = minOf(recommended, 2)
+        val warning = when {
+            lowMemory || (avail in 1 until 384L * 1024L * 1024L) ->
+                RamWarningState.CRITICAL
+            avail in 1 until 768L * 1024L * 1024L -> RamWarningState.WARNING
+            else -> RamWarningState.NONE
+        }
+        when (warning) {
+            RamWarningState.CRITICAL -> recommended = minOf(recommended, 1)
+            RamWarningState.WARNING -> recommended = minOf(recommended, 2)
+            RamWarningState.NONE -> Unit
+        }
+        recommended = recommended.coerceIn(1, 4)
+        return RamBudget(
+            totalMemBytes = total,
+            availMemBytes = avail,
+            lowMemory = lowMemory,
+            isLowRamDevice = lowRamDevice,
+            requestedMaxWarm = requestedMaxWarmWebViews,
+            recommendedMaxWarm = recommended,
+            effectiveMaxWarm = minOf(requestedMaxWarmWebViews, recommended),
+            warning = warning
+        )
+    }
+
+    /**
+     * Forward Activity.onTrimMemory here. Returns how many warm WebViews
+     * were evicted. Foreground is never evicted; pinned (live turn/call)
+     * accounts go only at critical levels, LRU first.
+     */
+    fun onTrimMemory(level: Int): Int {
+        val before = cachedWebViews.size
+        when {
+            level >= TRIM_LEVEL_COMPLETE -> {
+                ramCapMaxWarm = 1
+                trimWarmWebViews()
+            }
+            level >= TRIM_LEVEL_MODERATE -> {
+                ramCapMaxWarm = minOf(ramCapMaxWarm ?: 2, 2)
+                trimWarmWebViews()
+            }
+            level >= TRIM_LEVEL_RUNNING_CRITICAL -> {
+                ramCapMaxWarm = minOf(ramCapMaxWarm ?: 2, 2)
+                trimWarmWebViews()
+            }
+            level >= TRIM_LEVEL_RUNNING_LOW -> {
+                // Shed only idle, unprotected warm WebViews above the cap.
+                trimWarmWebViews()
+            }
+            else -> Unit
+        }
+        return (before - cachedWebViews.size).coerceAtLeast(0)
+    }
+
+    /**
+     * Active-group members are evicted only after non-members. Setting
+     * this does not trim by itself: callers refresh protection right
+     * before pinning dispatch accounts, and trimming in between could
+     * evict a member that is about to be pinned. The next eviction,
+     * pin update, or limit change enforces the cap.
+     */
+    var protectedAccountIds: Set<String> = emptySet()
+
+    /**
+     * Accounts in a live turn/call are evicted last (only when the warm
+     * cap cannot be met otherwise, LRU first; the foreground account is
+     * never evicted). Setting this enforces the cap immediately.
+     */
     var pinnedAccountIds: Set<String> = emptySet()
         set(value) {
             field = value
             trimWarmWebViews()
         }
 
+    /**
+     * Register identity/session/unread/approval/task callbacks.
+     *
+     * Foreground protection (1.8.0): once an account is on screen its
+     * callbacks are owned by the foreground page and later registrations
+     * for the same account are ignored until it leaves the foreground
+     * (another account opens, it moves to the background host, or it is
+     * destroyed). This stops group warm-up — which registers callbacks
+     * before checking whether the account is the visible one — from
+     * replacing the foreground handlers. Returns true when registered.
+     * Pass [force] only for a genuine foreground re-registration.
+     */
     fun setAccountEventCallbacks(
         accountId: String,
         onIdentityDetected: (String) -> Unit,
         onSessionStatus: (vmState: String?, vmName: String?, expired: Boolean) -> Unit,
         onIncomingMessage: (String) -> Unit,
         onApprovalsUpdated: (Int) -> Unit,
-        onScheduledTasksUpdated: (List<String>) -> Unit
-    ) {
+        onScheduledTasksUpdated: (List<String>) -> Unit,
+        forBackground: Boolean = false,
+        force: Boolean = false
+    ): Boolean {
+        if (!force && accountId in foregroundEventCallbackOwners) {
+            // Owned by the foreground page; background (or duplicate
+            // foreground) registration must not overwrite it.
+            return false
+        }
+        if (forBackground && accountId == foregroundAccountId && !force) return false
         identityCallbacks[accountId] = onIdentityDetected
         sessionStatusCallbacks[accountId] = onSessionStatus
         incomingMessageCallbacks[accountId] = onIncomingMessage
         approvalsCallbacks[accountId] = onApprovalsUpdated
         scheduledTasksCallbacks[accountId] = onScheduledTasksUpdated
+        return true
     }
 
     /** Drop account-scoped event callbacks (account deleted/reset). */
@@ -149,7 +375,27 @@ class MuseWebViewManager {
         incomingMessageCallbacks.remove(accountId)
         approvalsCallbacks.remove(accountId)
         scheduledTasksCallbacks.remove(accountId)
+        foregroundEventCallbackOwners.remove(accountId)
+        sessionExpiredAccountIds.remove(accountId)
     }
+
+    /**
+     * Deny and forget a pending camera/mic request, telling the UI to
+     * drop its copy too. Safe to call when nothing is pending.
+     */
+    fun denyPendingPermission(accountId: String, notifyUi: Boolean = true) {
+        val pending = pendingPermissionRequests.remove(accountId) ?: return
+        runCatching { pending.deny() }
+        if (notifyUi) onPermissionRequestCanceledCallback?.invoke(accountId)
+    }
+
+    /** Deny every pending camera/mic request (app backgrounded, etc.). */
+    fun denyAllPendingPermissions() {
+        pendingPermissionRequests.keys.toList().forEach { denyPendingPermission(it) }
+    }
+
+    fun hasPendingPermission(accountId: String): Boolean =
+        pendingPermissionRequests.containsKey(accountId)
 
     fun triggerWebAction(accountId: String, testId: String): Boolean {
         val webView = cachedWebViews[accountId] ?: return false
@@ -227,6 +473,52 @@ class MuseWebViewManager {
         get() = cachedWebViews.size
 
     /**
+     * Health of one account for monitor/diagnostics UI. Pass
+     * [hasMuseCookie] from [accountsWithMuseCookies] when known so a
+     * sleeping, never-logged-in account reports NOT_LOGGED_IN instead of
+     * a misleading SLEEPING. Renderer-dead wins over every other state.
+     */
+    fun healthStatus(accountId: String, hasMuseCookie: Boolean? = null): AccountHealth {
+        val isWarm = cachedWebViews.containsKey(accountId)
+        val state = when {
+            accountId in rendererGoneAccountIdSet -> AccountHealthState.RENDERER_DEAD
+            accountId in sessionExpiredAccountIds -> AccountHealthState.NOT_LOGGED_IN
+            hasMuseCookie == false -> AccountHealthState.NOT_LOGGED_IN
+            !isWarm -> AccountHealthState.SLEEPING
+            accountId in pausedAccountIds || accountId in loadingAccountIds ||
+                accountId !in trustedMuseAccounts -> AccountHealthState.WARM
+            else -> AccountHealthState.READY
+        }
+        return AccountHealth(
+            accountId = accountId,
+            state = state,
+            isWarm = isWarm,
+            isForeground = accountId == foregroundAccountId,
+            isPinned = accountId in pinnedAccountIds,
+            isProtectedGroupMember = accountId in protectedAccountIds,
+            isPaused = accountId in pausedAccountIds,
+            isOnTrustedMusePage = accountId in trustedMuseAccounts,
+            hasMuseCookie = hasMuseCookie,
+            lastRendererGoneAtMs = lastRendererGoneAtMs[accountId],
+            warmCount = cachedWebViews.size,
+            effectiveMaxWarm = maxWarmWebViews,
+            ramWarning = ramWarningState
+        )
+    }
+
+    /** Health of many accounts; [cookieAccountIds] null = cookie unknown. */
+    fun healthStatuses(
+        accountIds: List<String>,
+        cookieAccountIds: Set<String>? = null
+    ): List<AccountHealth> = accountIds.map { id ->
+        healthStatus(id, hasMuseCookie = cookieAccountIds?.let { id in it })
+    }
+
+    fun isAccountWarm(accountId: String): Boolean = cachedWebViews.containsKey(accountId)
+
+    fun isAccountPaused(accountId: String): Boolean = accountId in pausedAccountIds
+
+    /**
      * Accounts that hold cookies for muse.ai itself (not just any cookie).
      * This is a hint that a session may exist, not proof of login. In the
      * shared fallback only the claimed account can be reported; reporting
@@ -277,7 +569,14 @@ class MuseWebViewManager {
     ): WebView {
         // Background preparation must not overwrite the foreground page's
         // callbacks (progress/usage/error/renderer/permission/file chooser).
-        val registerCallbacks = !forBackground || account.id !in progressCallbacks
+        // It may register only when the account has no callbacks at all;
+        // a partial set means the foreground (or an earlier preparation)
+        // owns them and none of them may be replaced piecemeal.
+        val hasAnyCallbacks = account.id in progressCallbacks ||
+            account.id in usageCallbacks || account.id in syncFailedCallbacks ||
+            account.id in rendererGoneCallbacks || account.id in pageErrorCallbacks ||
+            account.id in permissionCallbacks || account.id in fileChooserCallbacks
+        val registerCallbacks = !forBackground || !hasAnyCallbacks
         if (registerCallbacks) {
             progressCallbacks[account.id] = onProgressChanged
             usageCallbacks[account.id] = onUsageCaptured
@@ -288,7 +587,17 @@ class MuseWebViewManager {
             fileChooserCallbacks[account.id] = onShowFileChooser
         }
         if (!forBackground) {
+            val previousForeground = foregroundAccountId
+            if (previousForeground != null && previousForeground != account.id) {
+                // The previous page is no longer visible: its pending
+                // camera/mic prompt must not survive the switch, and its
+                // event callbacks are no longer foreground-owned.
+                denyPendingPermission(previousForeground)
+                foregroundEventCallbackOwners.remove(previousForeground)
+            }
             foregroundAccountId = account.id
+            foregroundEventCallbackOwners.add(account.id)
+            backgroundAccountIds.remove(account.id)
             if (!isMultiProfileSupported) fallbackActiveAccountId = account.id
         }
         rendererGoneAccountIdSet.remove(account.id)
@@ -297,14 +606,18 @@ class MuseWebViewManager {
             if (!forBackground) {
                 (existing.parent as? ViewGroup)?.removeView(existing)
                 setWebViewFocusability(existing, allowFocus = true)
-            } else {
+            } else if (account.id != foregroundAccountId) {
+                // Background preparation of the visible account must not
+                // steal its focusability either.
                 setWebViewFocusability(existing, allowFocus = false)
             }
             existing.post {
                 existing.visibility = android.view.View.VISIBLE
                 existing.alpha = 1f
-                existing.resumeTimers()
-                existing.onResume()
+                // Resume only when we actually paused it; unconditional
+                // resumeTimers()/onResume() on every reuse also unpauses
+                // timers globally for accounts meant to stay asleep.
+                resumeWebViewIfPaused(account.id, existing)
                 if (!forBackground) {
                     setAccountBackgroundState(account.id, inBackground = false)
                 }
@@ -317,6 +630,7 @@ class MuseWebViewManager {
                     existing.evaluateJavascript("window.__museSyncUsageNow && window.__museSyncUsageNow(false)", null)
                 }
             }
+            trimWarmWebViews(exceptId = account.id)
             return existing
         }
 
@@ -399,6 +713,12 @@ class MuseWebViewManager {
                 override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                     super.onPageStarted(view, url, favicon)
                     updateTrustedMuseState(account.id, url)
+                    loadingAccountIds.add(account.id)
+                    // New document: observer hooks must be reinstalled.
+                    observerInjectedAccountIds.remove(account.id)
+                    // Navigating away invalidates any pending camera/mic
+                    // request minted by the previous page.
+                    denyPendingPermission(account.id)
                 }
 
                 override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
@@ -412,10 +732,11 @@ class MuseWebViewManager {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     updateTrustedMuseState(account.id, url)
+                    loadingAccountIds.remove(account.id)
                     if (view != null && MuseSecurityPolicy.isTrustedMuseUrl(url)) {
                         rendererGoneAccountIdSet.remove(account.id)
                         saveLastMuseUrl(context, account.id, url)
-                        view.evaluateJavascript(bridgeShimJs() + USAGE_OBSERVER_JS, null)
+                        injectObserverOnce(account.id, view)
                     }
                 }
 
@@ -426,6 +747,7 @@ class MuseWebViewManager {
                 ) {
                     super.onReceivedError(view, request, error)
                     if (request?.isForMainFrame == true) {
+                        loadingAccountIds.remove(account.id)
                         val detail = error?.description?.toString()?.takeIf { it.isNotBlank() }
                             ?: "Halaman gagal dimuat"
                         pageErrorCallbacks[account.id]?.invoke(detail)
@@ -465,12 +787,19 @@ class MuseWebViewManager {
                         PermissionRequest.RESOURCE_AUDIO_CAPTURE
                     )
                     val resources = request.resources?.toSet().orEmpty()
-                    val isForegroundOrPinned = account.id == foregroundAccountId ||
-                        account.id in pinnedAccountIds
-                    if (!MuseSecurityPolicy.isTrustedMuseUri(request.origin) ||
+                    // Strict (1.8.0): camera/mic only for the account on
+                    // screen while the app is foregrounded — pinned/group
+                    // accounts in the background get nothing — only from
+                    // the exact origin of the visible page (a trusted
+                    // subdomain is a different origin), and only when
+                    // every requested resource is camera or mic, so a
+                    // bundled unsupported resource cannot ride along.
+                    if (!isAppInForeground ||
+                        account.id != foregroundAccountId ||
+                        account.id in backgroundAccountIds ||
+                        !MuseSecurityPolicy.isExactOriginMatch(request.origin, this@apply.url) ||
                         resources.isEmpty() ||
-                        resources.none { it in supported } ||
-                        !isForegroundOrPinned
+                        !resources.all { it in supported }
                     ) {
                         request.deny()
                         return
@@ -480,18 +809,22 @@ class MuseWebViewManager {
                         request.deny()
                         return
                     }
+                    // A new request supersedes the old one: deny the old
+                    // instead of leaking it unanswered.
+                    denyPendingPermission(account.id)
                     pendingPermissionRequests[account.id] = request
                     callback.invoke(request)
                 }
 
                 override fun onPermissionRequestCanceled(request: PermissionRequest?) {
                     super.onPermissionRequestCanceled(request)
+                    // Only notify when this was the pending request; a
+                    // stale cancellation must not clear a newer prompt
+                    // the UI is currently showing.
                     if (pendingPermissionRequests[account.id] === request) {
                         pendingPermissionRequests.remove(account.id)
+                        onPermissionRequestCanceledCallback?.invoke(account.id)
                     }
-                    // Let the UI drop its own pending request instead of
-                    // granting a stale one after the Android prompt.
-                    onPermissionRequestCanceledCallback?.invoke(account.id)
                 }
 
                 override fun onShowFileChooser(
@@ -542,6 +875,10 @@ class MuseWebViewManager {
         }
 
         cachedWebViews[account.id] = webView
+        pausedAccountIds.remove(account.id)
+        // Hard guarantee: whatever eviction could not free beforehand
+        // (e.g. only pinned accounts were warm), the cap holds now.
+        trimWarmWebViews(exceptId = account.id)
         return webView
     }
 
@@ -782,6 +1119,7 @@ class MuseWebViewManager {
                     )
                 }.getOrNull() ?: return
                 if (parsed.weeklyUsedPercent == null && parsed.additionalUsedPercent == null) return
+                sessionExpiredAccountIds.remove(accountId)
                 val isManual = args.optBoolean(1, false)
                 mainHandler.post { usageCallbacks[accountId]?.invoke(parsed, isManual) }
             }
@@ -789,6 +1127,7 @@ class MuseWebViewManager {
             "onIdentityDetected" -> {
                 val clean = str(0, 200).trim()
                 if (clean.isNotEmpty()) {
+                    sessionExpiredAccountIds.remove(accountId)
                     mainHandler.post { identityCallbacks[accountId]?.invoke(clean) }
                 }
             }
@@ -796,6 +1135,11 @@ class MuseWebViewManager {
                 val cleanState = str(0, 200).trim().takeIf { it.isNotEmpty() }
                 val cleanName = str(1, 200).trim().takeIf { it.isNotEmpty() }
                 val expired = args.optBoolean(2, false)
+                if (expired) {
+                    sessionExpiredAccountIds.add(accountId)
+                } else if (cleanState != null || cleanName != null) {
+                    sessionExpiredAccountIds.remove(accountId)
+                }
                 mainHandler.post {
                     sessionStatusCallbacks[accountId]?.invoke(cleanState, cleanName, expired)
                 }
@@ -1466,19 +1810,39 @@ class MuseWebViewManager {
         }
     }
 
+    /**
+     * Pause [webView] only if it is not already paused. Pausing also
+     * drops any pending camera/mic request: a paused page is not the
+     * visible foreground page anymore.
+     */
+    private fun pauseWebViewIfNeeded(accountId: String, webView: WebView) {
+        denyPendingPermission(accountId)
+        if (pausedAccountIds.add(accountId)) {
+            runCatching { webView.onPause() }
+        }
+    }
+
+    /**
+     * Resume [webView] only if we paused it. resumeTimers() is global to
+     * every WebView, so calling it unconditionally (the old behaviour on
+     * every reuse/nudge) also woke timers of accounts meant to sleep.
+     */
+    private fun resumeWebViewIfPaused(accountId: String, webView: WebView) {
+        if (pausedAccountIds.remove(accountId)) {
+            runCatching { webView.resumeTimers() }
+            runCatching { webView.onResume() }
+        }
+    }
+
     fun pauseOtherWebViews(exceptId: String? = null) {
         cachedWebViews.forEach { (id, webView) ->
-            if (id != exceptId) {
-                runCatching { webView.onPause() }
-            }
+            if (id != exceptId) pauseWebViewIfNeeded(id, webView)
         }
     }
 
     fun pauseAllWebViews(exceptIds: Set<String> = emptySet()) {
         cachedWebViews.forEach { (id, webView) ->
-            if (id !in exceptIds) {
-                runCatching { webView.onPause() }
-            }
+            if (id !in exceptIds) pauseWebViewIfNeeded(id, webView)
         }
     }
 
@@ -1486,8 +1850,7 @@ class MuseWebViewManager {
         accountIds.forEach { id ->
             val webView = cachedWebViews[id] ?: return@forEach
             runCatching {
-                webView.resumeTimers()
-                webView.onResume()
+                resumeWebViewIfPaused(id, webView)
                 nudgeWebViewPaint(webView)
                 webView.evaluateJavascript("window.dispatchEvent(new Event('focus'));", null)
             }
@@ -1497,6 +1860,7 @@ class MuseWebViewManager {
     fun resumeActiveWebView(accountId: String) {
         val webView = cachedWebViews[accountId] ?: return
         runCatching {
+            resumeWebViewIfPaused(accountId, webView)
             setWebViewFocusability(webView, allowFocus = true)
             nudgeWebViewPaint(webView)
         }
@@ -1505,14 +1869,12 @@ class MuseWebViewManager {
     fun resumeAllWarmWebViews() {
         // Only foreground/pinned/protected accounts stay awake; resuming
         // every warm WebView defeats the warm cap and drains RAM/battery.
+        // Accounts already awake are left untouched.
         cachedWebViews.forEach { (id, webView) ->
-            runCatching {
-                if (id == foregroundAccountId || id in pinnedAccountIds || id in protectedAccountIds) {
-                    webView.resumeTimers()
-                    webView.onResume()
-                } else {
-                    webView.onPause()
-                }
+            if (id == foregroundAccountId || id in pinnedAccountIds || id in protectedAccountIds) {
+                resumeWebViewIfPaused(id, webView)
+            } else {
+                pauseWebViewIfNeeded(id, webView)
             }
         }
     }
@@ -1546,14 +1908,25 @@ class MuseWebViewManager {
                 )
             }
             webView.visibility = View.VISIBLE
-            webView.resumeTimers()
-            webView.onResume()
+            resumeWebViewIfPaused(accountId, webView)
             nudgeWebViewPaint(webView)
+            backgroundAccountIds.add(accountId)
+            if (foregroundAccountId == accountId) {
+                foregroundAccountId = null
+                foregroundEventCallbackOwners.remove(accountId)
+            }
+            denyPendingPermission(accountId)
             setAccountBackgroundState(accountId, inBackground = true)
         }
     }
 
     fun setAccountBackgroundState(accountId: String, inBackground: Boolean) {
+        if (inBackground) {
+            backgroundAccountIds.add(accountId)
+            denyPendingPermission(accountId)
+        } else {
+            backgroundAccountIds.remove(accountId)
+        }
         val webView = cachedWebViews[accountId] ?: return
         if (!MuseSecurityPolicy.isTrustedMuseUrl(webView.url)) return
         runCatching {
@@ -1584,8 +1957,8 @@ class MuseWebViewManager {
     }
 
     private fun nudgeWebViewPaint(webView: WebView) {
-        webView.resumeTimers()
-        webView.onResume()
+        // Paint only. Resuming here used to wake paused accounts (and,
+        // via resumeTimers, every account's timers) on mere repaints.
         webView.post {
             webView.requestLayout()
             webView.invalidate()
@@ -1596,13 +1969,47 @@ class MuseWebViewManager {
         }
     }
 
+    /**
+     * Next eviction victim, or null when only the foreground/[exceptId]
+     * accounts are warm. Priority (RAM first, active group last):
+     * idle non-group, then idle group members, then pinned live
+     * turn/call accounts — paused before awake, LRU within each tier.
+     * The foreground account is never a victim.
+     */
+    private fun pickEvictionVictim(exceptId: String?): String? {
+        var best: String? = null
+        var bestTier = Int.MAX_VALUE
+        var bestPaused = false
+        for (id in cachedWebViews.keys) {
+            if (id == exceptId || id == foregroundAccountId) continue
+            val tier = when {
+                id in pinnedAccountIds -> 2
+                id in protectedAccountIds -> 1
+                else -> 0
+            }
+            val paused = id in pausedAccountIds
+            val better = tier < bestTier ||
+                (tier == bestTier && paused && !bestPaused)
+            if (better) {
+                best = id
+                bestTier = tier
+                bestPaused = paused
+                if (tier == 0 && paused) break // cannot do better; LRU order
+            }
+        }
+        return best
+    }
+
+    /**
+     * Free a slot before creating [exceptId]'s WebView. Unlike the old
+     * version this guarantees room even when every warm account is a
+     * group member or pinned (LRU pinned goes last) instead of silently
+     * exceeding the cap and blowing the RAM budget; only a warm
+     * foreground account plus the new one can exceed a cap of 1.
+     */
     private fun evictOldestWarmIfNeeded(exceptId: String) {
         while (cachedWebViews.size >= maxWarmWebViews) {
-            val victim = cachedWebViews.keys.firstOrNull {
-                it != exceptId && it !in pinnedAccountIds && it !in protectedAccountIds
-            } ?: cachedWebViews.keys.firstOrNull {
-                it != exceptId && it !in pinnedAccountIds
-            } ?: break
+            val victim = pickEvictionVictim(exceptId) ?: break
             destroyWebView(victim, clearCache = false)
         }
     }
@@ -1632,6 +2039,11 @@ class MuseWebViewManager {
         fileChooserCallbacks.remove(profileId)
         pendingPermissionRequests.remove(profileId)?.let { runCatching { it.deny() } }
         trustedMuseAccounts.remove(profileId)
+        pausedAccountIds.remove(profileId)
+        backgroundAccountIds.remove(profileId)
+        observerInjectedAccountIds.remove(profileId)
+        loadingAccountIds.remove(profileId)
+        foregroundEventCallbackOwners.remove(profileId)
         abortDownloadSessionsForAccount(profileId)
         if (foregroundAccountId == profileId) foregroundAccountId = null
         val webView = cachedWebViews.remove(profileId) ?: return
@@ -1685,13 +2097,14 @@ class MuseWebViewManager {
         return true
     }
 
+    /**
+     * Enforce the effective warm cap now, evicting by [pickEvictionVictim]
+     * priority. Guarantees size <= cap unless the only warm accounts are
+     * the foreground and [exceptId] themselves.
+     */
     fun trimWarmWebViews(exceptId: String? = null) {
         while (cachedWebViews.size > maxWarmWebViews) {
-            val victim = cachedWebViews.keys.firstOrNull {
-                it != exceptId && it !in pinnedAccountIds && it !in protectedAccountIds
-            } ?: cachedWebViews.keys.firstOrNull {
-                it != exceptId && it !in pinnedAccountIds
-            } ?: break
+            val victim = pickEvictionVictim(exceptId) ?: break
             destroyWebView(victim, clearCache = false)
         }
     }
@@ -1740,13 +2153,41 @@ class MuseWebViewManager {
 
     private fun saveLastMuseUrl(context: Context, accountId: String, rawUrl: String?) {
         val url = rawUrl?.trim() ?: return
-        if (!MuseSecurityPolicy.isTrustedMuseUrl(url)) return
         if (isTransientMuseAuthOrCallbackUrl(url)) return
+        // Persist only scheme+host+path. The full URL can carry query/
+        // fragment tokens, codes, or search text and must not sit in
+        // plaintext SharedPreferences (1.8.0).
+        val sanitized = MuseSecurityPolicy.sanitizeSavedMuseUrl(url) ?: return
+        if (lastSavedUrlByAccount[accountId] == sanitized) return
+        lastSavedUrlByAccount[accountId] = sanitized
         context.applicationContext
             .getSharedPreferences(PREFS_LAST_URLS, Context.MODE_PRIVATE)
             .edit()
-            .putString(accountId, url)
+            .putString(accountId, sanitized)
             .apply()
+    }
+
+    /**
+     * Read a saved URL, migrating legacy values that still contain a
+     * query/fragment: the stored copy is rewritten sanitized (or removed
+     * when it is not a trusted, non-transient Muse URL at all).
+     */
+    private fun readSanitizedSavedUrl(context: Context, accountId: String): String? {
+        val prefs = context.applicationContext
+            .getSharedPreferences(PREFS_LAST_URLS, Context.MODE_PRIVATE)
+        val saved = prefs.getString(accountId, null)?.trim() ?: return null
+        val sanitized = MuseSecurityPolicy.sanitizeSavedMuseUrl(saved)
+            ?.takeUnless { isTransientMuseAuthOrCallbackUrl(saved) }
+        if (sanitized != saved) {
+            if (sanitized == null) {
+                prefs.edit().remove(accountId).apply()
+                lastSavedUrlByAccount.remove(accountId)
+            } else {
+                prefs.edit().putString(accountId, sanitized).apply()
+                lastSavedUrlByAccount[accountId] = sanitized
+            }
+        }
+        return sanitized
     }
 
     fun returnToMuseChat(
@@ -1755,22 +2196,11 @@ class MuseWebViewManager {
         fallbackUrl: String = "https://muse.ai/",
         showToast: Boolean = false
     ) {
-        val saved = context.applicationContext
-            .getSharedPreferences(PREFS_LAST_URLS, Context.MODE_PRIVATE)
-            .getString(accountId, null)
-            ?.trim()
+        val saved = readSanitizedSavedUrl(context, accountId)
         val safeFallback = fallbackUrl.takeIf {
             MuseSecurityPolicy.isTrustedMuseUrl(it)
         } ?: MuseSecurityPolicy.MUSE_HOME_URL
-        val targetUrl = if (
-            !saved.isNullOrBlank() &&
-            MuseSecurityPolicy.isTrustedMuseUrl(saved) &&
-            !isTransientMuseAuthOrCallbackUrl(saved)
-        ) {
-            saved
-        } else {
-            safeFallback
-        }
+        val targetUrl = saved ?: safeFallback
         mainHandler.post {
             val webView = cachedWebViews[accountId] ?: return@post
             if (showToast) {
@@ -1781,6 +2211,7 @@ class MuseWebViewManager {
     }
 
     fun clearSavedUrl(context: Context, accountId: String) {
+        lastSavedUrlByAccount.remove(accountId)
         context.applicationContext
             .getSharedPreferences(PREFS_LAST_URLS, Context.MODE_PRIVATE)
             .edit()
@@ -1788,9 +2219,29 @@ class MuseWebViewManager {
             .apply()
     }
 
+    /**
+     * Install the observer JS at most once per document load. The script
+     * is large and self-guards, but re-evaluating (parsing) it on every
+     * page finish / manual sync was pure CPU on low-end devices.
+     */
+    private fun injectObserverOnce(accountId: String, webView: WebView) {
+        if (!observerInjectedAccountIds.add(accountId)) return
+        webView.evaluateJavascript(bridgeShimJs() + USAGE_OBSERVER_JS, null)
+    }
+
     fun scanUsageNow(webView: WebView) {
         if (!MuseSecurityPolicy.isTrustedMuseUrl(webView.url)) return
+        val accountId = cachedWebViews.entries
+            .firstOrNull { it.value === webView }?.key
+        if (accountId != null && accountId in observerInjectedAccountIds) {
+            webView.evaluateJavascript(
+                "window.__museSyncUsageNow && window.__museSyncUsageNow(true)",
+                null
+            )
+            return
+        }
         webView.evaluateJavascript(bridgeShimJs() + USAGE_OBSERVER_JS) {
+            if (accountId != null) observerInjectedAccountIds.add(accountId)
             webView.evaluateJavascript("window.__museSyncUsageNow && window.__museSyncUsageNow(true)", null)
         }
     }
@@ -1877,6 +2328,12 @@ class MuseWebViewManager {
     companion object {
         // Active account + up to two dispatching accounts; the rest sleep.
         private const val DEFAULT_MAX_WARM_WEBVIEWS = 3
+        // ComponentCallbacks2 trim levels (inlined to avoid an import
+        // solely for constants).
+        private const val TRIM_LEVEL_RUNNING_LOW = 10
+        private const val TRIM_LEVEL_RUNNING_CRITICAL = 15
+        private const val TRIM_LEVEL_MODERATE = 60
+        private const val TRIM_LEVEL_COMPLETE = 80
         private const val PREFS_LAST_URLS = "muse_last_urls"
         private const val NATIVE_BRIDGE_NAME = "__MuseContainerNative"
 
@@ -1954,20 +2411,24 @@ class MuseWebViewManager {
         }
 
         fun resolveInitialUrl(context: Context, account: MuseAccount): String {
-            val saved = context.applicationContext
+            val prefs = context.applicationContext
                 .getSharedPreferences(PREFS_LAST_URLS, Context.MODE_PRIVATE)
-                .getString(account.id, null)
-                ?.trim()
-            return if (
-                !saved.isNullOrBlank() &&
-                MuseSecurityPolicy.isTrustedMuseUrl(saved) &&
-                !isTransientMuseAuthOrCallbackUrl(saved)
-            ) {
-                saved
-            } else {
-                account.targetUrl.takeIf { MuseSecurityPolicy.isTrustedMuseUrl(it) }
-                    ?: MuseSecurityPolicy.MUSE_HOME_URL
+            val saved = prefs.getString(account.id, null)?.trim()
+            // Legacy values may still hold a full URL with query/fragment;
+            // use and store only the sanitized scheme+host+path form.
+            val sanitized = saved
+                ?.takeUnless { isTransientMuseAuthOrCallbackUrl(it) }
+                ?.let { MuseSecurityPolicy.sanitizeSavedMuseUrl(it) }
+            if (saved != null && sanitized != saved) {
+                if (sanitized == null) {
+                    prefs.edit().remove(account.id).apply()
+                } else {
+                    prefs.edit().putString(account.id, sanitized).apply()
+                }
             }
+            return sanitized
+                ?: account.targetUrl.takeIf { MuseSecurityPolicy.isTrustedMuseUrl(it) }
+                ?: MuseSecurityPolicy.MUSE_HOME_URL
         }
         private val USAGE_OBSERVER_JS = """
             (function() {
@@ -2071,10 +2532,17 @@ class MuseWebViewManager {
 
               if (!window.__museUrlTrackerInstalled) {
                 window.__museUrlTrackerInstalled = true;
+                var lastNotifiedUrl = '';
                 var notifyUrl = function() {
                   try {
+                    // Path only: query/fragment can carry tokens and are
+                    // stripped natively before saving anyway; do not even
+                    // bridge them, and skip repeat notifications.
+                    var cleanUrl = location.protocol + '//' + location.host + location.pathname;
+                    if (cleanUrl === lastNotifiedUrl) return;
+                    lastNotifiedUrl = cleanUrl;
                     if (window.MuseContainerBridge && window.MuseContainerBridge.onUrlChanged) {
-                      window.MuseContainerBridge.onUrlChanged(String(location.href || ''));
+                      window.MuseContainerBridge.onUrlChanged(cleanUrl);
                     }
                   } catch (e) {}
                 };
@@ -2181,7 +2649,7 @@ class MuseWebViewManager {
               function extractDomUsage() {
                 var body = document.body;
                 if (!body) return null;
-                var rawText = body.innerText || '';
+                var rawText = String(body.innerText || '').slice(0, 60000);
                 if (!rawText || (rawText.indexOf('% used') === -1 && rawText.indexOf('Weekly limit') === -1)) {
                   return null;
                 }
@@ -2354,7 +2822,16 @@ class MuseWebViewManager {
                         window.MuseContainerBridge.onSessionStatus('', '', true);
                       }
                     }
-                    if (url && __museIsMuseUrl(url) && url.indexOf('/api/falco') === -1) {
+                    var __museContentType = '';
+                    try { __museContentType = String(res.headers.get('content-type') || ''); } catch (e) {}
+                    var __museContentLength = 0;
+                    try { __museContentLength = Number(res.headers.get('content-length') || 0); } catch (e) {}
+                    var __museWorthCloning = url && __museIsMuseUrl(url) &&
+                      url.indexOf('/api/falco') === -1 &&
+                      (__museContentType.indexOf('text/x-component') !== -1 ||
+                       /\/api\/hatch\/.*(chat|message|run|agent|stream)/i.test(url)) &&
+                      !(__museContentLength > 2097152);
+                    if (__museWorthCloning) {
                       var clone = res.clone();
                       clone.text().then(function(txt) {
                         var subParsed = parseRscText(txt);
@@ -2376,15 +2853,19 @@ class MuseWebViewManager {
               if (!window.__museUsageObserverInstalled) {
                 window.__museUsageObserverInstalled = true;
                 var timer = null;
+                var lastUsageScanAt = 0;
                 var observer = new MutationObserver(function() {
-                  if (timer) clearTimeout(timer);
+                  if (timer) return;
+                  var wait = Math.max(0, 1500 - (Date.now() - lastUsageScanAt));
                   timer = setTimeout(function() {
+                    timer = null;
+                    lastUsageScanAt = Date.now();
                     var domParsed = extractDomUsage();
                     if (domParsed) emitQuota(domParsed, false);
-                  }, 500);
+                  }, Math.max(wait, 800));
                 });
                 if (document.body) {
-                  observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+                  observer.observe(document.body, { childList: true, subtree: true });
                 }
               }
 
@@ -2417,14 +2898,14 @@ class MuseWebViewManager {
 
                 function extractCleanText(el) {
                   if (!el) return '';
-                  return String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+                  return String(el.innerText || el.textContent || '').slice(0, 4000).replace(/\s+/g, ' ').trim();
                 }
 
                 function getReadableBodyText() {
                   try {
                     var root = document.querySelector('main') || document.body;
                     if (!root) return '';
-                    var raw = String(root.innerText || '').replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, '').replace(/\s+/g, ' ').trim();
+                    var raw = String(root.innerText || '').slice(-30000).replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, '').replace(/\s+/g, ' ').trim();
                     return raw;
                   } catch (e) {
                     return '';
@@ -2494,7 +2975,7 @@ class MuseWebViewManager {
                       if (!window.__museInBackground) return;
                       window.__museResetUnreadBaseline();
                       window.__museBgReady = true;
-                      window.__museBgPollTimer = setInterval(checkBackgroundBodyDelta, 1500);
+                      window.__museBgPollTimer = setInterval(checkBackgroundBodyDelta, 3000);
                     }, 1200);
                   } else {
                     window.__museBgBaselineText = '';
@@ -2549,7 +3030,7 @@ class MuseWebViewManager {
                   try {
                     var panel = document.querySelector('[data-testid="hatch-status-panel-sliding-surface"]');
                     if (!panel) return;
-                    var text = panel.innerText || '';
+                    var text = String(panel.innerText || '').slice(0, 4000);
                     var apprMatch = text.match(/Approvals?\s*\(?(\d+)\)?/i);
                     var apprCount = apprMatch ? parseInt(apprMatch[1], 10) : 0;
                     if (apprCount !== window.__museLastApprovals && window.MuseContainerBridge && window.MuseContainerBridge.onApprovalsUpdated) {
@@ -2678,15 +3159,19 @@ class MuseWebViewManager {
                 }, 3200);
 
                 var extTimer = null;
+                var lastExtRunAt = 0;
                 var extObserver = new MutationObserver(function() {
-                  if (extTimer) clearTimeout(extTimer);
+                  if (extTimer) return;
+                  var wait = Math.max(600, 1200 - (Date.now() - lastExtRunAt));
                   extTimer = setTimeout(function() {
+                    extTimer = null;
+                    lastExtRunAt = Date.now();
                     detectIdentity();
                     detectPanelState();
                     detectConnectorComplete();
                     detectIncomingAssistant();
                     checkBackgroundBodyDelta();
-                  }, 600);
+                  }, wait);
                 });
                 if (document.body) {
                   extObserver.observe(document.body, { childList: true, subtree: true, characterData: true });

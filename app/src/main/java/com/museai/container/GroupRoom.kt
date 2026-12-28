@@ -36,6 +36,21 @@ internal data class RoomMember(
     val hasSavedCookie: Boolean
 )
 
+/** Per-account group task lifecycle, for UI status chips. */
+internal enum class AccountTaskPhase {
+    WAITING, WAKING, TYPING, SENT, REPLYING, FAILED
+}
+
+internal data class AccountTaskStatus(
+    val accountId: String,
+    val phase: AccountTaskPhase,
+    /** Human detail; for FAILED this is the failure reason. */
+    val detail: String = "",
+    val updatedAtEpochMs: Long = System.currentTimeMillis(),
+    val turnToken: Long = 0L,
+    val rootKey: String = ""
+)
+
 internal data class PendingGroupAttachment(
     val id: String,
     val uri: Uri,
@@ -68,6 +83,10 @@ internal class GroupRoom(
         private set
     var memberWakeStatuses by mutableStateOf<Map<String, String>>(emptyMap())
         private set
+    /** Latest task phase per account (waiting/waking/typing/sent/replying/failed). */
+    var accountTaskStatuses by mutableStateOf<Map<String, AccountTaskStatus>>(emptyMap())
+        private set
+    private val taskStatusLock = Any()
     var messages by mutableStateOf<List<SpaceMessage>>(emptyList())
         private set
     var draft by mutableStateOf("")
@@ -98,6 +117,11 @@ internal class GroupRoom(
         private set
 
     private var pollingJob: Job? = null
+    // Polling generation: stop/start or a group switch invalidates every
+    // in-flight fetch from the previous polling session, even if the user
+    // switches back to the same group.
+    private val pollingGeneration = AtomicLong(0L)
+    private val fetchMutex = Mutex()
     private var sendJob: Job? = null
     private val activeDispatchJobs = CopyOnWriteArrayList<Job>()
     private val accountMutexes = ConcurrentHashMap<String, Mutex>()
@@ -143,12 +167,20 @@ internal class GroupRoom(
     }
 
     fun syncAccounts(accounts: List<MuseAccount>, cookieAccountIds: Set<String>) {
+        val previousMemberIds = members.map { it.account.id }.toSet()
         val roster = buildRoomMembers(accounts, cookieAccountIds)
         allMembers = roster
         groups = spaceClient.ensureLegacyGroupMembers(accounts.map { it.id })
         config = spaceClient.loadConfig()
         refreshActiveMembers()
         val validIds = members.map { it.account.id }.toSet()
+        // Accounts removed from the active group (or deleted entirely)
+        // must stop dispatching into it immediately.
+        val removedFromGroup = previousMemberIds - validIds
+        val vanishedDispatching = activeTurnAccount.values.toSet() -
+            roster.map { it.account.id }.toSet()
+        val toCancel = removedFromGroup + vanishedDispatching
+        if (toCancel.isNotEmpty()) cancelDispatchForAccounts(toCancel)
         selectedIds = selectedIds.intersect(validIds)
         callMemberIds = callMemberIds.intersect(validIds)
     }
@@ -158,6 +190,9 @@ internal class GroupRoom(
         val memberIds = active?.memberAccountIds.orEmpty().toSet()
         members = allMembers.filter { it.account.id in memberIds }
         memberWakeStatuses = memberWakeStatuses.filterKeys { it in memberIds }
+        synchronized(taskStatusLock) {
+            accountTaskStatuses = accountTaskStatuses.filterKeys { it in memberIds }
+        }
     }
 
     fun setMemberWakeStatus(accountId: String, status: String?) {
@@ -167,6 +202,38 @@ internal class GroupRoom(
             memberWakeStatuses + (accountId to status)
         }
     }
+
+    fun setAccountTaskStatus(
+        accountId: String,
+        phase: AccountTaskPhase,
+        detail: String = "",
+        turnToken: Long = 0L,
+        rootKey: String = ""
+    ) {
+        synchronized(taskStatusLock) {
+            accountTaskStatuses = accountTaskStatuses + (accountId to AccountTaskStatus(
+                accountId = accountId,
+                phase = phase,
+                detail = detail.take(240),
+                turnToken = turnToken,
+                rootKey = rootKey
+            ))
+        }
+    }
+
+    /** Only set a terminal note when no live turn owns the account's status. */
+    private fun setAccountTaskStatusIfIdle(
+        accountId: String,
+        phase: AccountTaskPhase,
+        detail: String
+    ) {
+        if (activeTurnAccount.values.none { it == accountId }) {
+            setAccountTaskStatus(accountId, phase, detail)
+        }
+    }
+
+    fun accountTaskStatus(accountId: String): AccountTaskStatus? =
+        accountTaskStatuses[accountId]
 
     fun wakeActiveGroup() {
         if (members.isEmpty()) return
@@ -209,8 +276,11 @@ internal class GroupRoom(
         name: String,
         memberAccountIds: List<String>,
         accentId: String,
-        iconId: String
-    ): Result<String> = spaceClient.createGroup(name, memberAccountIds, accentId, iconId)
+        iconId: String,
+        instructionTemplate: String = ""
+    ): Result<String> = spaceClient.createGroup(
+        name, memberAccountIds, accentId, iconId, instructionTemplate
+    )
         .mapCatching { group ->
             groups = spaceClient.loadGroups()
             selectGroup(group.id).getOrThrow()
@@ -221,12 +291,13 @@ internal class GroupRoom(
         name: String,
         memberAccountIds: List<String>,
         accentId: String,
-        iconId: String
+        iconId: String,
+        instructionTemplate: String? = null
     ): Result<String> {
         val previousMemberIds = groups.firstOrNull { it.id == groupId }
             ?.memberAccountIds.orEmpty().toSet()
         return spaceClient.updateGroup(
-            groupId, name, memberAccountIds, accentId, iconId
+            groupId, name, memberAccountIds, accentId, iconId, instructionTemplate
         ).map { group ->
             // Members removed from the active group must not keep dispatching
             // into it (audit B15); other members' turns continue.
@@ -243,6 +314,14 @@ internal class GroupRoom(
             group.safeName
         }
     }
+
+    fun setGroupInstructionTemplate(instructionTemplate: String): Result<String> =
+        spaceClient.setGroupInstructionTemplate(config.groupId, instructionTemplate)
+            .map { group ->
+                groups = spaceClient.loadGroups()
+                config = spaceClient.loadConfig()
+                group.instructionTemplate
+            }
 
     fun deleteGroup(groupId: String): Result<String> {
         val wasActive = groupId == config.groupId
@@ -325,8 +404,13 @@ internal class GroupRoom(
     fun exportChatText(): String = spaceClient.exportChatText(config)
 
     fun importBackupJson(backup: org.json.JSONObject, onResult: (Result<Int>) -> Unit) {
+        // Import rewrites groups/history: stop dispatch first and bind the
+        // work to the config captured now, not whatever is active later.
+        cancelDispatch()
+        stopPolling()
+        val importConfig = config
         scope.launch {
-            val result = spaceClient.importBackupJson(config, backup)
+            val result = spaceClient.importBackupJson(importConfig, backup)
             result.onSuccess {
                 groups = spaceClient.loadGroups()
                 config = spaceClient.loadConfig()
@@ -339,24 +423,80 @@ internal class GroupRoom(
         }
     }
 
+    fun exportEncryptedBackupJson(
+        passphrase: CharArray,
+        onResult: (Result<org.json.JSONObject>) -> Unit
+    ) {
+        val exportConfig = config
+        scope.launch {
+            onResult(spaceClient.exportEncryptedBackupJson(exportConfig, passphrase))
+        }
+    }
+
+    fun importEncryptedBackupJson(
+        envelope: org.json.JSONObject,
+        passphrase: CharArray,
+        onResult: (Result<Int>) -> Unit
+    ) {
+        cancelDispatch()
+        stopPolling()
+        val importConfig = config
+        scope.launch {
+            val result = spaceClient.importEncryptedBackupJson(
+                importConfig, envelope, passphrase
+            )
+            result.onSuccess {
+                groups = spaceClient.loadGroups()
+                config = spaceClient.loadConfig()
+                refreshActiveMembers()
+                messages = emptyList()
+                lastMessageId = 0L
+                refreshNow()
+            }
+            onResult(result)
+        }
+    }
+
+    fun backupSchedule(): BackupScheduleConfig = spaceClient.loadBackupSchedule()
+
+    fun saveBackupSchedule(schedule: BackupScheduleConfig): BackupScheduleConfig =
+        spaceClient.saveBackupSchedule(schedule)
+
+    fun markBackupCompleted(success: Boolean): BackupScheduleConfig =
+        spaceClient.markBackupCompleted(success)
+
     fun startPolling() {
         if (!config.isConfigured) return
         if (pollingJob?.isActive == true) return
         val pollingConfig = config
+        val generation = pollingGeneration.incrementAndGet()
         pollingJob = scope.launch {
-            // Bound to the group that started polling; switching groups
-            // cancels dispatch and the next startPolling rebinds. A stale
-            // fetch for the old group is discarded in fetchIncremental.
-            fetchIncremental(initial = messages.isEmpty(), expectedConfig = pollingConfig)
-            while (isActive && isCurrentGroup(pollingConfig)) {
+            // Bound to the group AND polling generation that started it;
+            // a stale fetch is discarded in fetchIncremental even after
+            // switching away and back to the same group.
+            fetchIncremental(
+                initial = messages.isEmpty(),
+                expectedConfig = pollingConfig,
+                expectedPollingGeneration = generation
+            )
+            while (isActive && isCurrentGroup(pollingConfig) &&
+                generation == pollingGeneration.get()
+            ) {
                 delay(2500L)
-                if (!isCurrentGroup(pollingConfig)) break
-                fetchIncremental(initial = false, expectedConfig = pollingConfig)
+                if (!isCurrentGroup(pollingConfig) ||
+                    generation != pollingGeneration.get()
+                ) break
+                fetchIncremental(
+                    initial = false,
+                    expectedConfig = pollingConfig,
+                    expectedPollingGeneration = generation
+                )
             }
         }
     }
 
     fun stopPolling() {
+        pollingGeneration.incrementAndGet()
         pollingJob?.cancel()
         pollingJob = null
     }
@@ -365,6 +505,11 @@ internal class GroupRoom(
         // Bump generation first: any job still unwinding belongs to the old
         // generation and its finally/status writes become no-ops.
         dispatchGeneration.incrementAndGet()
+        activeTurnAccount.values.toSet().forEach { accountId ->
+            setAccountTaskStatus(
+                accountId, AccountTaskPhase.FAILED, "Dibatalkan"
+            )
+        }
         sendJob?.cancel()
         sendJob = null
         isSending = false
@@ -387,7 +532,13 @@ internal class GroupRoom(
         tokens.forEach { token ->
             cancelledTurnTokens.add(token)
             turnJobs[token]?.cancel()
-            activeTurnAccount.remove(token)
+            activeTurnAccount.remove(token)?.let { accountId ->
+                setAccountTaskStatus(
+                    accountId, AccountTaskPhase.FAILED,
+                    "Dibatalkan: bukan lagi anggota grup aktif",
+                    turnToken = token
+                )
+            }
             turnStatus.remove(token)
         }
         if (tokens.isNotEmpty()) publishAggregateStatus()
@@ -396,47 +547,64 @@ internal class GroupRoom(
     fun refreshNow() {
         if (!config.isConfigured) return
         val refreshConfig = config
+        val generation = pollingGeneration.get()
         scope.launch {
             if (!isCurrentGroup(refreshConfig)) return@launch
-            lastMessageId = 0L
-            fetchIncremental(initial = true, expectedConfig = refreshConfig)
+            fetchIncremental(
+                initial = true,
+                expectedConfig = refreshConfig,
+                expectedPollingGeneration = generation
+            )
         }
     }
 
     private suspend fun fetchIncremental(
         initial: Boolean,
-        expectedConfig: SpaceConfig = config
+        expectedConfig: SpaceConfig = config,
+        expectedPollingGeneration: Long = pollingGeneration.get()
     ) {
         if (!expectedConfig.isConfigured) return
-        if (!isCurrentGroup(expectedConfig)) return
-        if (initial) isLoadingMessages = true
-        val res = spaceClient.fetchMessages(
-            expectedConfig,
-            afterId = if (initial) 0L else lastMessageId
-        )
-        if (initial && isCurrentGroup(expectedConfig)) isLoadingMessages = false
-        // Group changed while fetching: never mix the old group's messages
-        // (or resurrect deleted ones) into the new group.
-        if (!isCurrentGroup(expectedConfig)) return
-        res.onSuccess { fetched ->
-            isConnected = true
-            if (errorMessage?.contains("memuat", ignoreCase = true) == true) {
-                errorMessage = null
-            }
-            if (initial) {
-                messages = fetched
-            } else if (fetched.isNotEmpty()) {
-                val existingIds = messages.map { it.id }.toHashSet()
-                val appended = fetched.filter { it.id !in existingIds }
-                if (appended.isNotEmpty()) {
-                    messages = (messages + appended).takeLast(200)
+        // Serialised: an initial reload and a polling tick must never race
+        // on messages/lastMessageId.
+        fetchMutex.withLock {
+            if (!isCurrentGroup(expectedConfig) ||
+                expectedPollingGeneration != pollingGeneration.get()
+            ) return
+            if (initial) isLoadingMessages = true
+            val res = spaceClient.fetchMessages(
+                expectedConfig,
+                afterId = if (initial) 0L else lastMessageId
+            )
+            if (initial && isCurrentGroup(expectedConfig)) isLoadingMessages = false
+            // Group/generation changed while fetching: never mix the old
+            // group's messages (or resurrect deleted ones) into the new one.
+            if (!isCurrentGroup(expectedConfig) ||
+                expectedPollingGeneration != pollingGeneration.get()
+            ) return
+            res.onSuccess { fetched ->
+                isConnected = true
+                if (errorMessage?.contains("memuat", ignoreCase = true) == true) {
+                    errorMessage = null
                 }
-            }
-            lastMessageId = messages.maxOfOrNull { it.id } ?: lastMessageId
-        }.onFailure { err ->
-            if (initial) {
-                isConnected = false
-                errorMessage = err.localizedMessage ?: "Gagal memuat pesan Space"
+                if (initial) {
+                    messages = fetched
+                    lastMessageId = fetched.maxOfOrNull { it.id } ?: 0L
+                } else if (fetched.isNotEmpty()) {
+                    val existingIds = messages.map { it.id }.toHashSet()
+                    val appended = fetched.filter { it.id !in existingIds }
+                    if (appended.isNotEmpty()) {
+                        messages = (messages + appended).takeLast(200)
+                    }
+                    lastMessageId = maxOf(
+                        lastMessageId,
+                        fetched.maxOfOrNull { it.id } ?: lastMessageId
+                    )
+                }
+            }.onFailure { err ->
+                if (initial) {
+                    isConnected = false
+                    errorMessage = err.localizedMessage ?: "Gagal memuat pesan Space"
+                }
             }
         }
     }
@@ -635,8 +803,10 @@ internal class GroupRoom(
         val activeConfig = config
         scope.launch {
             spaceClient.deleteMessage(activeConfig, message.id).onFailure { err ->
-                errorMessage = err.localizedMessage ?: "Gagal menghapus pesan"
-                refreshNow()
+                if (isCurrentGroup(activeConfig)) {
+                    errorMessage = err.localizedMessage ?: "Gagal menghapus pesan"
+                    refreshNow()
+                }
             }
         }
     }
@@ -689,13 +859,20 @@ internal class GroupRoom(
         cancelDispatch()
         sendJob?.cancel()
         replyingTo = null
+        // Capture now: reading `config` inside the launch could clear the
+        // group the user switched to in the meantime.
+        val clearConfig = config
         scope.launch {
-            spaceClient.clearRoom(config).onSuccess {
-                messages = emptyList()
-                lastMessageId = 0L
-                errorMessage = null
+            spaceClient.clearRoom(clearConfig).onSuccess {
+                if (isCurrentGroup(clearConfig)) {
+                    messages = emptyList()
+                    lastMessageId = 0L
+                    errorMessage = null
+                }
             }.onFailure { err ->
-                errorMessage = err.localizedMessage ?: "Gagal membersihkan room"
+                if (isCurrentGroup(clearConfig)) {
+                    errorMessage = err.localizedMessage ?: "Gagal membersihkan room"
+                }
             }
         }
     }
@@ -885,6 +1062,16 @@ internal class GroupRoom(
         return null
     }
 
+    private fun phaseForProgress(status: String): AccountTaskPhase = when {
+        status.startsWith("Terkirim ke") -> AccountTaskPhase.SENT
+        status.contains("sedang menjawab") || status.contains("memproses") ->
+            AccountTaskPhase.REPLYING
+        status.startsWith("Mengirim") || status.startsWith("Melampirkan") ->
+            AccountTaskPhase.TYPING
+        status.startsWith("Antre") -> AccountTaskPhase.WAITING
+        else -> AccountTaskPhase.WAKING
+    }
+
     private fun publishAggregateStatus() {
         val activeIds = activeTurnAccount.values.toSet()
         activeDispatchAccountIds = activeIds
@@ -943,10 +1130,20 @@ internal class GroupRoom(
             for (member in inGroupTargets) {
                 when (budget.tryReserve(senderAccountId, member.account.id)) {
                     RelayBudget.ReserveResult.RESERVED -> reservedTargets.add(member)
-                    RelayBudget.ReserveResult.DUPLICATE_PAIR ->
+                    RelayBudget.ReserveResult.DUPLICATE_PAIR -> {
                         notes.add("Estafet ke ${member.account.label} dilewati (sudah pernah dari pengirim yang sama untuk pesan ini).")
-                    RelayBudget.ReserveResult.BUDGET_EXHAUSTED ->
+                        setAccountTaskStatusIfIdle(
+                            member.account.id, AccountTaskPhase.FAILED,
+                            "Estafet duplikat untuk pesan ini, dilewati"
+                        )
+                    }
+                    RelayBudget.ReserveResult.BUDGET_EXHAUSTED -> {
                         notes.add("Budget estafet pesan ini habis (${budget.maxTotalTurns} turn); ${member.account.label} tidak dibangunkan.")
+                        setAccountTaskStatusIfIdle(
+                            member.account.id, AccountTaskPhase.FAILED,
+                            "Budget estafet pesan ini habis (${budget.maxTotalTurns} turn)"
+                        )
+                    }
                 }
             }
 
@@ -954,6 +1151,10 @@ internal class GroupRoom(
             for (member in reservedTargets) {
                 if (!member.hasSavedCookie) {
                     failures.add("${member.account.label} belum login di muse.ai")
+                    setAccountTaskStatusIfIdle(
+                        member.account.id, AccountTaskPhase.FAILED,
+                        "Belum login di muse.ai"
+                    )
                 } else {
                     readyTargets.add(member)
                 }
@@ -969,8 +1170,9 @@ internal class GroupRoom(
                 return@launch
             }
 
-            val snapshotMessages = messages.toList()
-            val baselineIdForTurn = lastMessageId.coerceAtLeast(afterMessageId)
+            // History excludes the root/latest message itself (it is sent
+            // separately as the newest prompt): less duplication, less leak.
+            val snapshotMessages = messages.filter { it.id < afterMessageId }
             val tokensByAccount = readyTargets.associate { member ->
                 val token = turnTokenSeq.incrementAndGet()
                 activeTurnAccount[token] = member.account.id
@@ -979,6 +1181,10 @@ internal class GroupRoom(
                 } else {
                     "Bangun..."
                 }
+                setAccountTaskStatus(
+                    member.account.id, AccountTaskPhase.WAITING,
+                    "Antre giliran", turnToken = token, rootKey = budget.rootKey
+                )
                 member.account.id to token
             }
             withContext(Dispatchers.Main) {
@@ -1016,15 +1222,42 @@ internal class GroupRoom(
                                             publishAggregateStatus()
                                         }
                                     }
+                                    // Fair queue: account mutex first (above),
+                                    // then the global permit, so one account's
+                                    // queued turns never starve the others.
+                                    setAccountTaskStatus(
+                                        member.account.id, AccountTaskPhase.WAITING,
+                                        "Antre izin jalan paralel",
+                                        turnToken = token, rootKey = budget.rootKey
+                                    )
                                     dispatchSemaphore.acquire()
                                     permitAcquired = true
                                     try {
+                                        val stillMember = groups
+                                            .firstOrNull { it.id == activeConfig.groupId }
+                                            ?.memberAccountIds
+                                            ?.contains(member.account.id) == true
                                         if (token in cancelledTurnTokens ||
                                             generation != dispatchGeneration.get() ||
-                                            !isCurrentGroup(activeConfig)
+                                            !isCurrentGroup(activeConfig) ||
+                                            !stillMember
                                         ) {
+                                            if (!stillMember) {
+                                                setAccountTaskStatus(
+                                                    member.account.id,
+                                                    AccountTaskPhase.FAILED,
+                                                    "Bukan lagi anggota grup aktif",
+                                                    turnToken = token,
+                                                    rootKey = budget.rootKey
+                                                )
+                                            }
                                             return@withLock
                                         }
+                                        setAccountTaskStatus(
+                                            member.account.id, AccountTaskPhase.WAKING,
+                                            "Membangunkan akun",
+                                            turnToken = token, rootKey = budget.rootKey
+                                        )
                                         val turnResult = bridge.dispatchTurn(
                                             member = member,
                                             roomName = activeConfig.normalizedRoom,
@@ -1040,6 +1273,9 @@ internal class GroupRoom(
                                             } else {
                                                 GROUP_REPLY_STABLE_MS
                                             },
+                                            groupInstruction = activeConfig.instructionTemplate,
+                                            historySinceEpochMs = activeConfig
+                                                .memberJoinedAtEpochMs[member.account.id] ?: 0L,
                                             onProgress = { status ->
                                                 val labeledStatus = if (!fromSender.isNullOrBlank()) {
                                                     "Estafet: $status"
@@ -1051,6 +1287,13 @@ internal class GroupRoom(
                                                     token !in cancelledTurnTokens
                                                 ) {
                                                     turnStatus[token] = labeledStatus
+                                                    setAccountTaskStatus(
+                                                        member.account.id,
+                                                        phaseForProgress(status),
+                                                        status,
+                                                        turnToken = token,
+                                                        rootKey = budget.rootKey
+                                                    )
                                                     scope.launch(Dispatchers.Main) {
                                                         if (generation == dispatchGeneration.get()) {
                                                             setMemberWakeStatus(member.account.id, labeledStatus)
@@ -1088,20 +1331,22 @@ internal class GroupRoom(
                                                     )
                                                 }
                                                 val estafetTargets = estafet.members
-                                                // Dedup (B14): only an already-posted
-                                                // reply with the SAME text from this
-                                                // sender for this root counts; another
-                                                // turn's reply never swallows this one.
-                                                val replyKey = "${budget.rootKey}|${member.account.id}|" +
-                                                    replyText.trim().hashCode()
-                                                val existingPosted = messages.lastOrNull {
-                                                    it.id > baselineIdForTurn &&
-                                                        it.role == "agent" &&
-                                                        it.sender.equals(member.account.label, ignoreCase = true) &&
-                                                        it.text.trim() == replyText.trim()
+                                                // Dedup bound to room + root +
+                                                // this exact turn token: it only
+                                                // stops a double-post of THIS
+                                                // turn. An identical reply from
+                                                // another turn/account is never
+                                                // swallowed.
+                                                if (postedReplyKeys.size > 1024) {
+                                                    postedReplyKeys.clear()
                                                 }
-                                                var publishedReply: SpaceMessage? = existingPosted
-                                                if (existingPosted == null && postedReplyKeys.add(replyKey)) {
+                                                val replyKey = "${budget.rootKey}|turn=$token|" +
+                                                    "${member.account.id}|depth=$relayDepth|" +
+                                                    "after=$afterMessageId|" +
+                                                    "${replyText.trim().length}:" +
+                                                    replyText.trim().hashCode()
+                                                var publishedReply: SpaceMessage? = null
+                                                if (postedReplyKeys.add(replyKey)) {
                                                     spaceClient.postMessage(
                                                         config = activeConfig,
                                                         sender = member.account.label,
@@ -1110,6 +1355,13 @@ internal class GroupRoom(
                                                         role = "agent"
                                                     ).onSuccess { savedReply ->
                                                         publishedReply = savedReply
+                                                        setAccountTaskStatus(
+                                                            member.account.id,
+                                                            AccountTaskPhase.SENT,
+                                                            "Balasan terkirim ke grup",
+                                                            turnToken = token,
+                                                            rootKey = budget.rootKey
+                                                        )
                                                         if (isCurrentGroup(activeConfig) &&
                                                             messages.none { it.id == savedReply.id }
                                                         ) {
@@ -1118,6 +1370,14 @@ internal class GroupRoom(
                                                         }
                                                     }.onFailure { err ->
                                                         postedReplyKeys.remove(replyKey)
+                                                        setAccountTaskStatus(
+                                                            member.account.id,
+                                                            AccountTaskPhase.FAILED,
+                                                            err.localizedMessage
+                                                                ?: "Gagal menyimpan balasan ke grup",
+                                                            turnToken = token,
+                                                            rootKey = budget.rootKey
+                                                        )
                                                         val clean = err.localizedMessage?.takeIf { it.isNotBlank() } ?: "gagal simpan ke Space"
                                                         failures.add(
                                                             if (clean.contains("DNS") || clean.contains("koneksi", ignoreCase = true) || clean.contains("jaringan", ignoreCase = true)) {
@@ -1158,6 +1418,14 @@ internal class GroupRoom(
                                             }.onFailure { err ->
                                                 if (err is CancellationException) throw err
                                                 setMemberWakeStatus(member.account.id, "Gagal")
+                                                setAccountTaskStatus(
+                                                    member.account.id,
+                                                    AccountTaskPhase.FAILED,
+                                                    err.localizedMessage
+                                                        ?: "${member.account.label} gagal menjawab",
+                                                    turnToken = token,
+                                                    rootKey = budget.rootKey
+                                                )
                                                 failures.add(err.localizedMessage ?: "${member.account.label} gagal menjawab")
                                             }
                                         }

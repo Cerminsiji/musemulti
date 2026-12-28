@@ -31,9 +31,17 @@ import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -41,6 +49,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -49,6 +61,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -84,9 +97,27 @@ fun SettingsPage(
     onExportChat: () -> Unit = {},
     diagnosticsText: String = "",
     onCopyDiagnostics: () -> Unit = {},
+    /** 1.8.0 smart RAM + backup hooks (defaults keep old callers working). */
+    deviceRamPercent: Int = 0,
+    backupEncryptionEnabled: Boolean = false,
+    onToggleBackupEncryption: (Boolean) -> Unit = {},
+    backupPassphrase: String = "",
+    onBackupPassphraseChange: (String) -> Unit = {},
+    backupSchedule: BackupSchedule = BackupSchedule.OFF,
+    onBackupScheduleChange: (BackupSchedule) -> Unit = {},
+    lastBackupText: String = "",
+    nextBackupText: String = "",
+    restorePreview: BackupRestorePreview? = null,
+    onConfirmRestore: () -> Unit = {},
+    onCancelRestore: () -> Unit = {},
+    restoreNeedsPassphrase: Boolean = false,
+    restorePassphrase: String = "",
+    onRestorePassphraseChange: (String) -> Unit = {},
+    onSubmitRestorePassphrase: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    var showPassphrase by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -426,6 +457,78 @@ fun SettingsPage(
                                 Text("Batas WebView hangat dan tidur otomatis", style = MaterialTheme.typography.bodySmall, color = MuseColors.TextSecondary)
                             }
                         }
+                        val ramLevel = ramWarningLevel(deviceRamPercent, warmCount, maxWarmWebViews)
+                        if (ramLevel != RamWarningLevel.OK) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MuseColors.StatusDanger.copy(alpha = 0.10f),
+                                border = BorderStroke(1.dp, MuseColors.StatusDanger.copy(alpha = 0.35f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(11.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.WarningAmber,
+                                        contentDescription = null,
+                                        tint = MuseColors.StatusDanger,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "${ramLevel.label}: RAM HP $deviceRamPercent%, " +
+                                            "$warmCount/$maxWarmWebViews WebView hangat. " +
+                                            "Mode Hemat mengurangi risiko renderer mati.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MuseColors.TextPrimary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+                        Text("Mode RAM pintar", style = MaterialTheme.typography.labelLarge, color = MuseColors.TextPrimary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SmartRamMode.entries.forEach { mode ->
+                                val selected = SmartRamMode.matching(
+                                    maxWarmWebViews,
+                                    sleepDelaySeconds
+                                ) == mode
+                                Surface(
+                                    onClick = {
+                                        onMaxWarmWebViewsChange(mode.maxWarmWebViews)
+                                        onSleepDelayChange(mode.sleepDelaySeconds)
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (selected) MuseColors.Accent else MuseColors.SurfaceSoft,
+                                    border = if (selected) null else BorderStroke(1.dp, MuseColors.BorderSubtle),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            mode.label,
+                                            color = if (selected) Color.White else MuseColors.TextPrimary,
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                        )
+                                        Text(
+                                            mode.hint,
+                                            color = if (selected) Color.White else MuseColors.TextSecondary,
+                                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp),
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Text(
+                            "Mode mengatur batas hangat + tidur otomatis sekaligus; angka manual di bawah tetap bisa diubah.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MuseColors.TextSecondary
+                        )
                         Text("WebView hangat maksimal: $maxWarmWebViews", style = MaterialTheme.typography.labelLarge, color = MuseColors.TextPrimary)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf(1, 2, 3, 4).forEach { value ->
@@ -519,6 +622,97 @@ fun SettingsPage(
                                 Text("Ekspor Chat Ruang Ngopi (.txt)", color = MuseColors.TextPrimary, style = MaterialTheme.typography.labelLarge)
                             }
                         }
+                        HorizontalDivider(color = MuseColors.BorderSubtle)
+                        SettingsToggleRow(
+                            icon = Icons.Rounded.Lock,
+                            title = "Enkripsi Backup (AES-GCM)",
+                            subtitle = "Ekspor dilindungi passphrase; tanpa passphrase file tidak bisa dibaca",
+                            checked = backupEncryptionEnabled,
+                            onCheckedChange = onToggleBackupEncryption
+                        )
+                        if (backupEncryptionEnabled) {
+                            OutlinedTextField(
+                                value = backupPassphrase,
+                                onValueChange = { onBackupPassphraseChange(it.take(128)) },
+                                label = { Text("Passphrase backup (min. 8 karakter)") },
+                                supportingText = {
+                                    Text(
+                                        when {
+                                            backupPassphrase.isEmpty() ->
+                                                "Passphrase tidak disimpan di perangkat. Lupa passphrase = backup tidak bisa dipulihkan."
+                                            backupPassphrase.length < 8 ->
+                                                "Masih kurang ${8 - backupPassphrase.length} karakter."
+                                            else -> "Siap. Ekspor berikutnya terenkripsi."
+                                        }
+                                    )
+                                },
+                                isError = backupPassphrase.isNotEmpty() && backupPassphrase.length < 8,
+                                singleLine = true,
+                                visualTransformation = if (showPassphrase) {
+                                    androidx.compose.ui.text.input.VisualTransformation.None
+                                } else {
+                                    PasswordVisualTransformation()
+                                },
+                                trailingIcon = {
+                                    Text(
+                                        if (showPassphrase) "Sembunyikan" else "Lihat",
+                                        color = MuseColors.AccentText,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        modifier = Modifier
+                                            .clickable { showPassphrase = !showPassphrase }
+                                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                                    )
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        HorizontalDivider(color = MuseColors.BorderSubtle)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Icon(Icons.Rounded.Schedule, contentDescription = null, tint = MuseColors.Accent)
+                            Column {
+                                Text("Backup Terjadwal", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = MuseColors.TextPrimary)
+                                Text(
+                                    "Pengingat ekspor saat aplikasi dibuka bila sudah waktunya",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MuseColors.TextSecondary
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            BackupSchedule.entries.forEach { schedule ->
+                                val selected = schedule == backupSchedule
+                                Surface(
+                                    onClick = { onBackupScheduleChange(schedule) },
+                                    shape = CircleShape,
+                                    color = if (selected) MuseColors.Accent else MuseColors.SurfaceSoft,
+                                    border = if (selected) null else BorderStroke(1.dp, MuseColors.BorderSubtle),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Box(modifier = Modifier.height(38.dp), contentAlignment = Alignment.Center) {
+                                        Text(
+                                            schedule.label,
+                                            color = if (selected) Color.White else MuseColors.TextPrimary,
+                                            style = MaterialTheme.typography.labelLarge
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (lastBackupText.isNotBlank() || nextBackupText.isNotBlank()) {
+                            Text(
+                                text = listOf(lastBackupText, nextBackupText)
+                                    .filter { it.isNotBlank() }
+                                    .joinToString("\n"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MuseColors.TextSecondary
+                            )
+                        }
+                        Text(
+                            "Impor selalu menampilkan ringkasan isi backup dulu dan hanya diterapkan setelah kamu konfirmasi. Login/cookie tidak ikut terimpor; akun tetap perlu login ulang bila sesinya tidak ada.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MuseColors.TextSecondary
+                        )
                     }
                 }
             }
@@ -550,12 +744,169 @@ fun SettingsPage(
                                 Text("  Salin Laporan Diagnostik", color = MuseColors.TextPrimary, style = MaterialTheme.typography.labelLarge)
                             }
                         }
-                        Text("Laporan tidak berisi password, cookie, token, atau isi chat.", style = MaterialTheme.typography.bodySmall, color = MuseColors.TextSecondary)
+                        Surface(
+                            onClick = {
+                                val report = diagnosticsText.ifBlank {
+                                    "Warkop Muse v$installedVersion"
+                                }
+                                runCatching {
+                                    context.startActivity(
+                                        Intent.createChooser(
+                                            Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(
+                                                    Intent.EXTRA_SUBJECT,
+                                                    "Diagnostik Warkop Muse v$installedVersion"
+                                                )
+                                                putExtra(Intent.EXTRA_TEXT, report)
+                                            },
+                                            "Bagikan laporan diagnostik"
+                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }
+                            },
+                            shape = CircleShape,
+                            color = MuseColors.Accent,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(modifier = Modifier.height(40.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.Share, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
+                                Text("  Bagikan Laporan Diagnostik", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                        Text("Laporan tidak berisi nama/label akun, password, cookie, token, passphrase, atau isi chat.", style = MaterialTheme.typography.bodySmall, color = MuseColors.TextSecondary)
                     }
                 }
             }
         }
 
+    }
+
+    // Safe-restore hook 1: encrypted backup needs its passphrase first.
+    if (restoreNeedsPassphrase) {
+        AlertDialog(
+            onDismissRequest = onCancelRestore,
+            containerColor = MuseColors.SurfaceWhite,
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Text(
+                    "Backup terenkripsi",
+                    color = MuseColors.TextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Masukkan passphrase backup ini. Passphrase hanya dipakai untuk membuka file dan tidak disimpan.",
+                        color = MuseColors.TextSecondary,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = restorePassphrase,
+                        onValueChange = { onRestorePassphraseChange(it.take(128)) },
+                        label = { Text("Passphrase") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = onSubmitRestorePassphrase,
+                    enabled = restorePassphrase.isNotEmpty(),
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MuseColors.Accent,
+                        contentColor = Color.White
+                    )
+                ) { Text("Buka Backup") }
+            },
+            dismissButton = {
+                Surface(
+                    onClick = onCancelRestore,
+                    shape = CircleShape,
+                    color = MuseColors.SurfaceSoft
+                ) {
+                    Text(
+                        "Batal",
+                        color = MuseColors.TextPrimary,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                    )
+                }
+            }
+        )
+    }
+
+    // Safe-restore hook 2: preview summary, apply only on explicit confirm.
+    restorePreview?.let { preview ->
+        AlertDialog(
+            onDismissRequest = onCancelRestore,
+            containerColor = MuseColors.SurfaceWhite,
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Text(
+                    "Pulihkan backup ini?",
+                    color = MuseColors.TextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "Isi backup" + if (preview.encrypted) " (terenkripsi, sudah dibuka)" else "",
+                        color = MuseColors.TextPrimary,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = FontWeight.Bold
+                        )
+                    )
+                    Text(
+                        "• ${preview.accountCount} konfigurasi akun\n" +
+                            "• ${preview.groupCount} grup Ruang Ngopi\n" +
+                            "• ${preview.messageCount} pesan grup\n" +
+                            (if (preview.appVersion.isNotBlank()) {
+                                "• Dibuat oleh Warkop Muse v${preview.appVersion}\n"
+                            } else {
+                                ""
+                            }) +
+                            (if (preview.exportedAtText.isNotBlank()) {
+                                "• Diekspor ${preview.exportedAtText}\n"
+                            } else {
+                                ""
+                            }) +
+                            "\nPengaturan dan konfigurasi akun akan digabung/ditimpa sesuai isi backup. " +
+                            "Password, cookie, dan sesi login tidak ikut dipulihkan.",
+                        color = MuseColors.TextSecondary,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = onConfirmRestore,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MuseColors.Accent,
+                        contentColor = Color.White
+                    )
+                ) { Text("Ya, Pulihkan") }
+            },
+            dismissButton = {
+                Surface(
+                    onClick = onCancelRestore,
+                    shape = CircleShape,
+                    color = MuseColors.SurfaceSoft
+                ) {
+                    Text(
+                        "Batal",
+                        color = MuseColors.TextPrimary,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                    )
+                }
+            }
+        )
     }
 }
 

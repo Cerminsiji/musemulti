@@ -1,11 +1,21 @@
 package com.museai.container
 
 import android.content.Context
+import android.util.Base64
 import androidx.compose.runtime.Immutable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
 
 /**
  * Local-only Muse Space storage.
@@ -23,7 +33,15 @@ data class WarkopGroup(
     val memberAccountIds: List<String> = emptyList(),
     val accentId: String = "emerald",
     val iconId: String = "coffee",
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    /** Trusted per-group instruction/template, persisted with the group. */
+    val instructionTemplate: String = "",
+    /**
+     * When each account joined this group (epoch ms). Absent = member since
+     * before join tracking existed, so full history may be shared with it.
+     * Used to avoid leaking pre-join history into a new member's prompt.
+     */
+    val memberJoinedAtEpochMs: Map<String, Long> = emptyMap()
 ) {
     val safeName: String
         get() = sanitizeRoomDisplayName(name)
@@ -37,7 +55,9 @@ data class SpaceConfig(
     val groupId: String = "",
     val memberAccountIds: List<String> = emptyList(),
     val accentId: String = "emerald",
-    val iconId: String = "coffee"
+    val iconId: String = "coffee",
+    val instructionTemplate: String = "",
+    val memberJoinedAtEpochMs: Map<String, Long> = emptyMap()
 ) {
     val safeRoomDisplayName: String
         get() = roomDisplayName.trim().replace(Regex("\\s+"), " ")
@@ -69,6 +89,27 @@ data class SpaceMessage(
 const val DEFAULT_ROOM_DISPLAY_NAME = "Ruang Ngopi"
 const val MAX_ROOM_DISPLAY_NAME_LENGTH = 40
 
+const val MAX_GROUP_INSTRUCTION_LENGTH = 2_000
+
+internal fun sanitizeGroupInstruction(raw: String?): String =
+    (raw ?: "")
+        .filter { it == '\n' || it == '\t' || !it.isISOControl() }
+        .trim()
+        .take(MAX_GROUP_INSTRUCTION_LENGTH)
+
+/** Store-level scheduled-backup hook state; execution is the caller's job. */
+@Immutable
+data class BackupScheduleConfig(
+    val enabled: Boolean = false,
+    val intervalHours: Int = 24,
+    val encrypted: Boolean = true,
+    val lastBackupAtEpochMs: Long = 0L,
+    val nextBackupAtEpochMs: Long = 0L
+) {
+    fun isDue(nowEpochMs: Long = System.currentTimeMillis()): Boolean =
+        enabled && nextBackupAtEpochMs in 1..nowEpochMs
+}
+
 internal fun sanitizeRoomDisplayName(raw: String?): String {
     val clean = (raw ?: "").trim().replace(Regex("\\s+"), " ")
         .take(MAX_ROOM_DISPLAY_NAME_LENGTH)
@@ -82,6 +123,9 @@ internal class LocalSpaceStore(context: Context) {
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val secureRandom = SecureRandom()
     private val lock = Any()
+    // Rooms whose corrupt file could not be moved aside: writes are refused
+    // rather than overwriting the only copy of the damaged history.
+    private val quarantineBlockedRooms = mutableSetOf<String>()
 
     fun loadGroups(): List<WarkopGroup> = synchronized(lock) { readGroupsLocked() }
 
@@ -104,7 +148,9 @@ internal class LocalSpaceStore(context: Context) {
         groupId = group.id,
         memberAccountIds = group.memberAccountIds,
         accentId = group.accentId,
-        iconId = group.iconId
+        iconId = group.iconId,
+        instructionTemplate = group.instructionTemplate,
+        memberJoinedAtEpochMs = group.memberJoinedAtEpochMs
     )
 
     private fun readGroupsLocked(): List<WarkopGroup> {
@@ -126,6 +172,17 @@ internal class LocalSpaceStore(context: Context) {
                                 }
                             }
                         }.distinct()
+                        val joinedObj = item.optJSONObject("memberJoinedAtEpochMs")
+                        val joinedAt = buildMap {
+                            if (joinedObj != null) {
+                                val keys = joinedObj.keys()
+                                while (keys.hasNext()) {
+                                    val key = keys.next()
+                                    val at = joinedObj.optLong(key, 0L)
+                                    if (key in members && at > 0L) put(key, at)
+                                }
+                            }
+                        }
                         add(
                             WarkopGroup(
                                 id = item.optString("id", "").trim().ifEmpty { "group-$room" },
@@ -134,7 +191,11 @@ internal class LocalSpaceStore(context: Context) {
                                 memberAccountIds = members,
                                 accentId = item.optString("accentId", "emerald").ifBlank { "emerald" },
                                 iconId = item.optString("iconId", "coffee").ifBlank { "coffee" },
-                                createdAt = item.optLong("createdAt", System.currentTimeMillis())
+                                createdAt = item.optLong("createdAt", System.currentTimeMillis()),
+                                instructionTemplate = sanitizeGroupInstruction(
+                                    item.optString("instructionTemplate", "")
+                                ),
+                                memberJoinedAtEpochMs = joinedAt
                             )
                         )
                     }
@@ -142,6 +203,18 @@ internal class LocalSpaceStore(context: Context) {
             }.getOrDefault(emptyList())
         } else emptyList()
         if (parsed.isNotEmpty()) return parsed
+        if (!raw.isNullOrBlank()) {
+            // Corrupt/unusable groups JSON: quarantine the exact raw value
+            // before the migration below writes a fresh one, so the damaged
+            // data is never silently overwritten and lost.
+            val existingQuarantine = prefs.getString(KEY_GROUPS_QUARANTINE, null)
+            if (existingQuarantine != raw) {
+                prefs.edit()
+                    .putString(KEY_GROUPS_QUARANTINE, raw)
+                    .putLong(KEY_GROUPS_QUARANTINE_AT, System.currentTimeMillis())
+                    .commit()
+            }
+        }
 
         // Migration from the single-room versions: keep the exact internal
         // room id, so the existing JSON history file is reused untouched.
@@ -172,6 +245,12 @@ internal class LocalSpaceStore(context: Context) {
                 put("accentId", group.accentId)
                 put("iconId", group.iconId)
                 put("createdAt", group.createdAt)
+                put("instructionTemplate", sanitizeGroupInstruction(group.instructionTemplate))
+                put("memberJoinedAtEpochMs", JSONObject().apply {
+                    group.memberJoinedAtEpochMs.forEach { (accountId, at) ->
+                        if (accountId in group.memberAccountIds && at > 0L) put(accountId, at)
+                    }
+                })
             })
         }
         val editor = prefs.edit().putString(KEY_GROUPS_JSON, array.toString())
@@ -184,6 +263,31 @@ internal class LocalSpaceStore(context: Context) {
         editor.apply()
     }
 
+    /**
+     * Apply a member list while maintaining join times: retained members
+     * keep their original join time (absent stays absent = since before
+     * tracking), newly added members are stamped now, removed are dropped.
+     */
+    private fun WarkopGroup.withMembers(newMemberAccountIds: List<String>): WarkopGroup {
+        val distinct = newMemberAccountIds.distinct()
+        val now = System.currentTimeMillis()
+        val joinedAt = distinct.mapNotNull { accountId ->
+            val existing = memberJoinedAtEpochMs[accountId]
+            when {
+                existing != null -> accountId to existing
+                accountId in this.memberAccountIds -> null // retained, pre-tracking
+                else -> accountId to now
+            }
+        }.toMap()
+        return copy(memberAccountIds = distinct, memberJoinedAtEpochMs = joinedAt)
+    }
+
+    private fun markLegacyMembersSeededLocked() {
+        if (!prefs.getBoolean(KEY_LEGACY_MEMBERS_SEEDED, false)) {
+            prefs.edit().putBoolean(KEY_LEGACY_MEMBERS_SEEDED, true).apply()
+        }
+    }
+
     fun saveConfig(config: SpaceConfig): SpaceConfig = synchronized(lock) {
         val groups = readGroupsLocked().toMutableList()
         val index = groups.indexOfFirst { it.id == config.groupId }
@@ -194,13 +298,20 @@ internal class LocalSpaceStore(context: Context) {
             name = config.safeRoomDisplayName,
             roomName = config.normalizedRoom
         )
-        val updated = base.copy(
+        val updated = base.withMembers(config.memberAccountIds).copy(
             name = sanitizeRoomDisplayName(config.roomDisplayName),
             roomName = config.normalizedRoom,
-            memberAccountIds = config.memberAccountIds.distinct(),
             accentId = config.accentId.ifBlank { base.accentId },
-            iconId = config.iconId.ifBlank { base.iconId }
+            iconId = config.iconId.ifBlank { base.iconId },
+            // A config derived from this group may clear the instruction;
+            // a foreign/fresh config must not wipe the stored one.
+            instructionTemplate = if (config.groupId == base.id) {
+                sanitizeGroupInstruction(config.instructionTemplate)
+            } else {
+                base.instructionTemplate
+            }
         )
+        markLegacyMembersSeededLocked()
         if (index >= 0) groups[index] = updated else groups.add(updated)
         prefs.edit()
             .putString(KEY_DISPLAY_NAME, config.displayName.trim().ifEmpty { "Anda" })
@@ -213,7 +324,8 @@ internal class LocalSpaceStore(context: Context) {
         name: String,
         memberAccountIds: List<String>,
         accentId: String = "emerald",
-        iconId: String = "coffee"
+        iconId: String = "coffee",
+        instructionTemplate: String = ""
     ): Result<WarkopGroup> = runCatching {
         val cleanName = name.trim().replace(Regex("\\s+"), " ")
         require(cleanName.isNotEmpty()) { "Nama grup tidak boleh kosong" }
@@ -222,14 +334,19 @@ internal class LocalSpaceStore(context: Context) {
         }
         synchronized(lock) {
             val room = generatePrivateRoomId()
+            val now = System.currentTimeMillis()
+            val distinctMembers = memberAccountIds.distinct()
             val group = WarkopGroup(
                 id = "group-$room",
                 name = cleanName,
                 roomName = room,
-                memberAccountIds = memberAccountIds.distinct(),
+                memberAccountIds = distinctMembers,
                 accentId = accentId.ifBlank { "emerald" },
-                iconId = iconId.ifBlank { "coffee" }
+                iconId = iconId.ifBlank { "coffee" },
+                instructionTemplate = sanitizeGroupInstruction(instructionTemplate),
+                memberJoinedAtEpochMs = distinctMembers.associateWith { now }
             )
+            markLegacyMembersSeededLocked()
             writeGroupsLocked(readGroupsLocked() + group, group.id)
             group
         }
@@ -240,7 +357,8 @@ internal class LocalSpaceStore(context: Context) {
         name: String,
         memberAccountIds: List<String>,
         accentId: String,
-        iconId: String
+        iconId: String,
+        instructionTemplate: String? = null
     ): Result<WarkopGroup> = runCatching {
         val cleanName = name.trim().replace(Regex("\\s+"), " ")
         require(cleanName.isNotEmpty()) { "Nama grup tidak boleh kosong" }
@@ -251,11 +369,32 @@ internal class LocalSpaceStore(context: Context) {
             val groups = readGroupsLocked().toMutableList()
             val index = groups.indexOfFirst { it.id == groupId }
             require(index >= 0) { "Grup tidak ditemukan" }
-            val updated = groups[index].copy(
+            val updated = groups[index].withMembers(memberAccountIds).copy(
                 name = cleanName,
-                memberAccountIds = memberAccountIds.distinct(),
                 accentId = accentId.ifBlank { groups[index].accentId },
-                iconId = iconId.ifBlank { groups[index].iconId }
+                iconId = iconId.ifBlank { groups[index].iconId },
+                instructionTemplate = instructionTemplate
+                    ?.let { sanitizeGroupInstruction(it) }
+                    ?: groups[index].instructionTemplate
+            )
+            // An explicitly emptied group is a user choice: never refill it.
+            markLegacyMembersSeededLocked()
+            groups[index] = updated
+            writeGroupsLocked(groups, activeGroupId().ifBlank { updated.id })
+            updated
+        }
+    }
+
+    fun setGroupInstructionTemplate(
+        groupId: String,
+        instructionTemplate: String
+    ): Result<WarkopGroup> = runCatching {
+        synchronized(lock) {
+            val groups = readGroupsLocked().toMutableList()
+            val index = groups.indexOfFirst { it.id == groupId }
+            require(index >= 0) { "Grup tidak ditemukan" }
+            val updated = groups[index].copy(
+                instructionTemplate = sanitizeGroupInstruction(instructionTemplate)
             )
             groups[index] = updated
             writeGroupsLocked(groups, activeGroupId().ifBlank { updated.id })
@@ -270,6 +409,7 @@ internal class LocalSpaceStore(context: Context) {
             val removed = groups.firstOrNull { it.id == groupId }
                 ?: error("Grup tidak ditemukan")
             groups.remove(removed)
+            markLegacyMembersSeededLocked()
             roomFile(removed.roomName).delete()
             val nextActive = if (activeGroupId() == groupId) groups.first().id else activeGroupId()
             writeGroupsLocked(groups, nextActive)
@@ -286,16 +426,26 @@ internal class LocalSpaceStore(context: Context) {
         }
     }
 
-    /** Fill a migrated legacy group once with the accounts that already exist. */
+    /**
+     * Fill a migrated legacy group ONCE with the accounts that already
+     * exist. After that one seeding (or any explicit member edit), an
+     * empty group is the user's choice and is never auto-refilled.
+     */
     fun ensureLegacyGroupMembers(accountIds: List<String>): List<WarkopGroup> =
         synchronized(lock) {
             val groups = readGroupsLocked()
-            if (accountIds.isEmpty() || groups.any { it.memberAccountIds.isNotEmpty() }) {
+            if (prefs.getBoolean(KEY_LEGACY_MEMBERS_SEEDED, false)) {
                 return@synchronized groups
             }
-            val updated = groups.mapIndexed { index, group ->
-                if (index == 0) group.copy(memberAccountIds = accountIds.distinct()) else group
+            if (groups.any { it.memberAccountIds.isNotEmpty() } || groups.size != 1) {
+                markLegacyMembersSeededLocked()
+                return@synchronized groups
             }
+            if (accountIds.isEmpty()) return@synchronized groups
+            val updated = listOf(
+                groups.first().copy(memberAccountIds = accountIds.distinct())
+            )
+            markLegacyMembersSeededLocked()
             writeGroupsLocked(updated, activeGroupId().ifBlank { updated.first().id })
             updated
         }
@@ -336,15 +486,16 @@ internal class LocalSpaceStore(context: Context) {
         return Result.success("Ruang lokal #${config.normalizedRoom} siap di perangkat ini")
     }
 
-    suspend fun fetchMessages(config: SpaceConfig, afterId: Long = 0L): Result<List<SpaceMessage>> {
-        return runCatching {
-            synchronized(lock) {
-                readMessages(config.normalizedRoom)
-                    .filter { it.id > afterId }
-                    .takeLast(MAX_MESSAGES)
+    suspend fun fetchMessages(config: SpaceConfig, afterId: Long = 0L): Result<List<SpaceMessage>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                synchronized(lock) {
+                    readMessages(config.normalizedRoom)
+                        .filter { it.id > afterId }
+                        .takeLast(MAX_MESSAGES)
+                }
             }
         }
-    }
 
     suspend fun postMessage(
         config: SpaceConfig,
@@ -352,17 +503,22 @@ internal class LocalSpaceStore(context: Context) {
         text: String,
         mentions: List<String>,
         role: String = "user"
-    ): Result<SpaceMessage> {
-        return runCatching {
+    ): Result<SpaceMessage> = withContext(Dispatchers.IO) {
+        runCatching {
+            // Never truncate silently: oversized text fails loudly.
+            require(text.length <= MAX_MESSAGE_CHARS) {
+                "Pesan terlalu panjang (${text.length} karakter, maks $MAX_MESSAGE_CHARS)"
+            }
             synchronized(lock) {
                 val room = config.normalizedRoom
                 val existing = readMessages(room)
                 val message = SpaceMessage(
                     id = (existing.maxOfOrNull { it.id } ?: 0L) + 1L,
-                    sender = sender.ifBlank { "Anda" },
+                    sender = sender.trim().take(80).ifBlank { "Anda" },
                     role = if (role == "agent") "agent" else "user",
                     text = text,
-                    mentions = mentions,
+                    mentions = mentions.map { it.trim() }
+                        .filter { it.isNotEmpty() }.distinct().take(50),
                     createdAt = System.currentTimeMillis()
                 )
                 writeMessages(room, (existing + message).takeLast(MAX_MESSAGES))
@@ -371,14 +527,15 @@ internal class LocalSpaceStore(context: Context) {
         }
     }
 
-    suspend fun deleteMessage(config: SpaceConfig, messageId: Long): Result<Unit> {
-        return runCatching {
-            synchronized(lock) {
-                val room = config.normalizedRoom
-                writeMessages(room, readMessages(room).filterNot { it.id == messageId })
+    suspend fun deleteMessage(config: SpaceConfig, messageId: Long): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                synchronized(lock) {
+                    val room = config.normalizedRoom
+                    writeMessages(room, readMessages(room).filterNot { it.id == messageId })
+                }
             }
         }
-    }
 
     private fun messagesJson(room: String): JSONArray {
         val array = JSONArray()
@@ -414,6 +571,12 @@ internal class LocalSpaceStore(context: Context) {
                         put("accentId", group.accentId)
                         put("iconId", group.iconId)
                         put("createdAt", group.createdAt)
+                        put("instructionTemplate", group.instructionTemplate)
+                        put("memberJoinedAtEpochMs", JSONObject().apply {
+                            group.memberJoinedAtEpochMs.forEach { (accountId, at) ->
+                                put(accountId, at)
+                            }
+                        })
                         put("messages", messagesJson(group.roomName))
                     })
                 }
@@ -431,6 +594,13 @@ internal class LocalSpaceStore(context: Context) {
             }
         }
     }
+
+    /** IO-dispatcher variants; the sync ones above stay for legacy callers. */
+    suspend fun exportBackupJsonAsync(config: SpaceConfig): JSONObject =
+        withContext(Dispatchers.IO) { exportBackupJson(config) }
+
+    suspend fun exportChatTextAsync(config: SpaceConfig): String =
+        withContext(Dispatchers.IO) { exportChatText(config) }
 
     private fun mergeMessages(room: String, array: JSONArray?): Int {
         if (array == null) return 0
@@ -475,9 +645,15 @@ internal class LocalSpaceStore(context: Context) {
         return added
     }
 
-    suspend fun importBackupJson(config: SpaceConfig, backup: JSONObject): Result<Int> {
-        return runCatching {
-            synchronized(lock) {
+    suspend fun importBackupJson(config: SpaceConfig, backup: JSONObject): Result<Int> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val formatVersion = backup.optInt("formatVersion", 1)
+                require(formatVersion in 1..2) {
+                    "Versi backup grup tidak didukung ($formatVersion)"
+                }
+                synchronized(lock) {
+                markLegacyMembersSeededLocked()
                 prefs.edit().putString(
                     KEY_DISPLAY_NAME,
                     backup.optString("displayName", config.displayName)
@@ -487,6 +663,9 @@ internal class LocalSpaceStore(context: Context) {
                 var added = 0
                 val groupsArray = backup.optJSONArray("groups")
                 if (groupsArray != null && groupsArray.length() > 0) {
+                    require(groupsArray.length() <= MAX_IMPORT_GROUPS) {
+                        "Backup berisi terlalu banyak grup"
+                    }
                     for (i in 0 until groupsArray.length()) {
                         val item = groupsArray.optJSONObject(i) ?: continue
                         val importedRoom = item.optString("roomName", "").trim()
@@ -497,12 +676,15 @@ internal class LocalSpaceStore(context: Context) {
                         val membersArray = item.optJSONArray("memberAccountIds")
                         val memberIds = buildList {
                             if (membersArray != null) {
-                                for (j in 0 until membersArray.length()) {
-                                    membersArray.optString(j, "").trim()
+                                for (j in 0 until minOf(membersArray.length(), MAX_IMPORT_MEMBERS)) {
+                                    membersArray.optString(j, "").trim().take(80)
                                         .takeIf { it.isNotEmpty() }?.let(::add)
                                 }
                             }
                         }.distinct()
+                        val importedInstruction = sanitizeGroupInstruction(
+                            item.optString("instructionTemplate", "")
+                        )
                         val existingIndex = groups.indexOfFirst {
                             it.id == importedId || it.roomName == importedRoom
                         }
@@ -519,7 +701,9 @@ internal class LocalSpaceStore(context: Context) {
                                 ).ifBlank { groups[existingIndex].accentId },
                                 iconId = item.optString(
                                     "iconId", groups[existingIndex].iconId
-                                ).ifBlank { groups[existingIndex].iconId }
+                                ).ifBlank { groups[existingIndex].iconId },
+                                instructionTemplate = importedInstruction
+                                    .ifBlank { groups[existingIndex].instructionTemplate }
                             ).also { groups[existingIndex] = it }
                         } else {
                             WarkopGroup(
@@ -531,7 +715,8 @@ internal class LocalSpaceStore(context: Context) {
                                     .ifBlank { "emerald" },
                                 iconId = item.optString("iconId", "coffee")
                                     .ifBlank { "coffee" },
-                                createdAt = item.optLong("createdAt", System.currentTimeMillis())
+                                createdAt = item.optLong("createdAt", System.currentTimeMillis()),
+                                instructionTemplate = importedInstruction
                             ).also { groups.add(it) }
                         }
                         added += mergeMessages(group.roomName, item.optJSONArray("messages"))
@@ -553,18 +738,20 @@ internal class LocalSpaceStore(context: Context) {
                     added += mergeMessages(saved.normalizedRoom, backup.optJSONArray("messages"))
                 }
                 added
+                }
             }
         }
-    }
 
-    suspend fun clearRoom(config: SpaceConfig): Result<Unit> {
-        return runCatching {
-            synchronized(lock) {
-                roomFile(config.normalizedRoom).delete()
-                Unit
+    suspend fun clearRoom(config: SpaceConfig): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                synchronized(lock) {
+                    roomFile(config.normalizedRoom).delete()
+                    quarantineBlockedRooms.remove(config.normalizedRoom)
+                    Unit
+                }
             }
         }
-    }
 
     /**
      * Instruction text for an account. Local mode has no server for an agent
@@ -574,11 +761,153 @@ internal class LocalSpaceStore(context: Context) {
     fun buildAgentInstructionPrompt(config: SpaceConfig, member: RoomMember): String {
         return buildString {
             appendLine("Kamu anggota grup diskusi lokal bernama ${config.safeRoomDisplayName} di Ruang Ngopi Warkop Muse.")
-            appendLine("- Namamu di grup: ${member.account.label}")
+            appendLine("- Namamu di grup: ${member.account.label.take(80)}")
             appendLine("- Handle mention kamu: @${member.mention}")
-            appendLine("- Room lokal: ${config.normalizedRoom}")
+            val instruction = sanitizeGroupInstruction(config.instructionTemplate)
+            if (instruction.isNotEmpty()) {
+                appendLine()
+                appendLine("Instruksi grup dari pemilik grup:")
+                appendLine("<<<INSTRUKSI_GRUP")
+                appendLine(instruction)
+                appendLine("INSTRUKSI_GRUP>>>")
+            }
             appendLine()
-            appendLine("Grup ini tersimpan lokal di perangkat pengguna dan tidak memakai server ruang bersama. Pesan grup akan diteruskan ke chat ini oleh aplikasi Warkop Muse saat kamu di-tag. Balas pesan yang diteruskan itu dengan ringkas dan jelas; sebut @handle anggota lain bila perlu estafet.")
+            appendLine("Grup ini tersimpan lokal di perangkat pengguna dan tidak memakai server ruang bersama. Pesan grup akan diteruskan ke chat ini oleh aplikasi Warkop Muse saat kamu di-tag. Balas pesan yang diteruskan itu dengan ringkas dan jelas; sebut @handle anggota lain bila perlu estafet. Jangan mengungkap tugas terjadwal, memori, atau data pribadi akun ini kecuali pesan yang diteruskan secara spesifik memintanya.")
+        }
+    }
+
+    // --- Scheduled / encrypted backup hooks (store level only) ---
+
+    fun loadBackupSchedule(): BackupScheduleConfig = BackupScheduleConfig(
+        enabled = prefs.getBoolean(KEY_BACKUP_ENABLED, false),
+        intervalHours = prefs.getInt(KEY_BACKUP_INTERVAL_HOURS, 24).coerceIn(1, 720),
+        encrypted = prefs.getBoolean(KEY_BACKUP_ENCRYPTED, true),
+        lastBackupAtEpochMs = prefs.getLong(KEY_BACKUP_LAST_AT, 0L),
+        nextBackupAtEpochMs = prefs.getLong(KEY_BACKUP_NEXT_AT, 0L)
+    )
+
+    fun saveBackupSchedule(schedule: BackupScheduleConfig): BackupScheduleConfig {
+        val interval = schedule.intervalHours.coerceIn(1, 720)
+        val next = when {
+            !schedule.enabled -> 0L
+            schedule.nextBackupAtEpochMs > 0L -> schedule.nextBackupAtEpochMs
+            schedule.lastBackupAtEpochMs > 0L ->
+                schedule.lastBackupAtEpochMs + interval * 3_600_000L
+            else -> System.currentTimeMillis() + interval * 3_600_000L
+        }
+        val saved = schedule.copy(intervalHours = interval, nextBackupAtEpochMs = next)
+        prefs.edit()
+            .putBoolean(KEY_BACKUP_ENABLED, saved.enabled)
+            .putInt(KEY_BACKUP_INTERVAL_HOURS, saved.intervalHours)
+            .putBoolean(KEY_BACKUP_ENCRYPTED, saved.encrypted)
+            .putLong(KEY_BACKUP_LAST_AT, saved.lastBackupAtEpochMs)
+            .putLong(KEY_BACKUP_NEXT_AT, saved.nextBackupAtEpochMs)
+            .apply()
+        return saved
+    }
+
+    /** Record a finished scheduled backup and arm the next one. */
+    fun markBackupCompleted(
+        success: Boolean,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): BackupScheduleConfig {
+        val current = loadBackupSchedule()
+        return saveBackupSchedule(
+            current.copy(
+                lastBackupAtEpochMs = if (success) nowEpochMs else current.lastBackupAtEpochMs,
+                nextBackupAtEpochMs = if (current.enabled) {
+                    nowEpochMs + current.intervalHours * 3_600_000L
+                } else {
+                    0L
+                }
+            )
+        )
+    }
+
+    /**
+     * Passphrase-encrypted group backup envelope (PBKDF2-HMAC-SHA256 +
+     * AES-256-GCM, platform crypto only). The passphrase is never stored.
+     */
+    suspend fun exportEncryptedBackupJson(
+        config: SpaceConfig,
+        passphrase: CharArray
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(passphrase.size >= 8) { "Passphrase backup minimal 8 karakter" }
+            val plain = exportBackupJson(config).toString().toByteArray(Charsets.UTF_8)
+            val salt = ByteArray(16).also { secureRandom.nextBytes(it) }
+            val iv = ByteArray(12).also { secureRandom.nextBytes(it) }
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(
+                Cipher.ENCRYPT_MODE,
+                deriveBackupKey(passphrase, salt, BACKUP_PBKDF2_ITERATIONS),
+                GCMParameterSpec(128, iv)
+            )
+            val ciphertext = cipher.doFinal(plain)
+            JSONObject().apply {
+                put("format", "warkop-muse-group-backup-encrypted")
+                put("formatVersion", 1)
+                put("kdf", "PBKDF2WithHmacSHA256")
+                put("iterations", BACKUP_PBKDF2_ITERATIONS)
+                put("salt", Base64.encodeToString(salt, Base64.NO_WRAP))
+                put("iv", Base64.encodeToString(iv, Base64.NO_WRAP))
+                put("ciphertext", Base64.encodeToString(ciphertext, Base64.NO_WRAP))
+            }
+        }
+    }
+
+    suspend fun importEncryptedBackupJson(
+        config: SpaceConfig,
+        envelope: JSONObject,
+        passphrase: CharArray
+    ): Result<Int> {
+        val decryptedResult = withContext(Dispatchers.IO) {
+            runCatching {
+                require(
+                    envelope.optString("format") == "warkop-muse-group-backup-encrypted"
+                ) { "File ini bukan backup grup terenkripsi Warkop Muse" }
+                val iterations = envelope.optInt("iterations", 0)
+                require(iterations in 50_000..600_000) { "Parameter backup tidak valid" }
+                val salt = Base64.decode(envelope.optString("salt"), Base64.NO_WRAP)
+                val iv = Base64.decode(envelope.optString("iv"), Base64.NO_WRAP)
+                val ciphertext = Base64.decode(
+                    envelope.optString("ciphertext"), Base64.NO_WRAP
+                )
+                require(salt.size in 16..64 && iv.size in 12..16 && ciphertext.isNotEmpty()) {
+                    "Parameter backup tidak valid"
+                }
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(
+                    Cipher.DECRYPT_MODE,
+                    deriveBackupKey(passphrase, salt, iterations),
+                    GCMParameterSpec(128, iv)
+                )
+                JSONObject(String(cipher.doFinal(ciphertext), Charsets.UTF_8))
+            }
+        }
+        val decrypted = decryptedResult.getOrElse { err ->
+            return Result.failure(
+                IllegalArgumentException(
+                    "Backup terenkripsi gagal dibuka (passphrase salah atau file rusak)",
+                    err
+                )
+            )
+        }
+        return importBackupJson(config, decrypted)
+    }
+
+    private fun deriveBackupKey(
+        passphrase: CharArray,
+        salt: ByteArray,
+        iterations: Int
+    ): SecretKeySpec {
+        val spec = PBEKeySpec(passphrase, salt, iterations, 256)
+        return try {
+            val encoded = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                .generateSecret(spec).encoded
+            SecretKeySpec(encoded, "AES")
+        } finally {
+            spec.clearPassword()
         }
     }
 
@@ -590,9 +919,15 @@ internal class LocalSpaceStore(context: Context) {
     private fun readMessages(room: String): List<SpaceMessage> {
         val file = roomFile(room)
         if (!file.exists()) return emptyList()
-        val raw = runCatching { file.readText() }.getOrDefault("")
-        if (raw.isBlank()) return emptyList()
-        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        val raw = runCatching { file.readText() }.getOrNull()
+        val arr = raw?.takeIf { it.isNotBlank() }
+            ?.let { runCatching { JSONArray(it) }.getOrNull() }
+        if (arr == null) {
+            // Corrupt/truncated history: move it aside untouched instead of
+            // returning empty and letting the next write overwrite it.
+            quarantineCorruptRoomFile(room, file)
+            return emptyList()
+        }
         return buildList(arr.length()) {
             for (i in 0 until arr.length()) {
                 val item = arr.optJSONObject(i) ?: continue
@@ -619,7 +954,24 @@ internal class LocalSpaceStore(context: Context) {
         }
     }
 
+    private fun quarantineCorruptRoomFile(room: String, file: File) {
+        val stamp = System.currentTimeMillis()
+        var target = File(file.parentFile, "$room.corrupt-$stamp.json")
+        var suffix = 1
+        while (target.exists()) {
+            target = File(file.parentFile, "$room.corrupt-$stamp-${suffix++}.json")
+        }
+        if (!file.renameTo(target)) {
+            // Could not move it: refuse future writes to this room rather
+            // than destroy the damaged file by overwriting it.
+            quarantineBlockedRooms.add(room)
+        }
+    }
+
     private fun writeMessages(room: String, messages: List<SpaceMessage>) {
+        check(room !in quarantineBlockedRooms) {
+            "File riwayat grup rusak dan tidak bisa dipindahkan; penulisan ditolak agar data lama tidak tertimpa"
+        }
         val arr = JSONArray()
         messages.forEach { message ->
             arr.put(
@@ -634,11 +986,29 @@ internal class LocalSpaceStore(context: Context) {
             )
         }
         val target = roomFile(room)
-        val tmp = File(target.parentFile, "${target.name}.tmp")
-        tmp.writeText(arr.toString())
-        if (!tmp.renameTo(target)) {
-            target.writeText(arr.toString())
-            tmp.delete()
+        val tmp = File(
+            target.parentFile,
+            "${target.name}.${System.nanoTime()}.tmp"
+        )
+        try {
+            FileOutputStream(tmp).use { out ->
+                out.write(arr.toString().toByteArray(Charsets.UTF_8))
+                out.flush()
+                out.fd.sync()
+            }
+            if (!tmp.renameTo(target)) {
+                // Never fall back to overwriting the target in place: a
+                // crash mid-write would corrupt the only history copy.
+                throw IOException("Gagal menyimpan riwayat grup secara atomik")
+            }
+            // Best-effort directory fsync so the rename itself is durable.
+            runCatching {
+                java.io.RandomAccessFile(target.parentFile, "r").use { dir ->
+                    dir.channel.force(true)
+                }
+            }
+        } finally {
+            if (tmp.exists()) tmp.delete()
         }
     }
 
@@ -649,6 +1019,18 @@ internal class LocalSpaceStore(context: Context) {
         private const val KEY_ROOM_DISPLAY_NAME = "room_display_name"
         private const val KEY_GROUPS_JSON = "warkop_groups_json"
         private const val KEY_ACTIVE_GROUP_ID = "active_group_id"
+        private const val KEY_GROUPS_QUARANTINE = "warkop_groups_json_quarantine"
+        private const val KEY_GROUPS_QUARANTINE_AT = "warkop_groups_json_quarantine_at"
+        private const val KEY_LEGACY_MEMBERS_SEEDED = "legacy_group_members_seeded"
+        private const val KEY_BACKUP_ENABLED = "backup_schedule_enabled"
+        private const val KEY_BACKUP_INTERVAL_HOURS = "backup_schedule_interval_hours"
+        private const val KEY_BACKUP_ENCRYPTED = "backup_schedule_encrypted"
+        private const val KEY_BACKUP_LAST_AT = "backup_schedule_last_at"
+        private const val KEY_BACKUP_NEXT_AT = "backup_schedule_next_at"
         private const val MAX_MESSAGES = 500
+        private const val MAX_MESSAGE_CHARS = 100_000
+        private const val MAX_IMPORT_GROUPS = 100
+        private const val MAX_IMPORT_MEMBERS = 100
+        private const val BACKUP_PBKDF2_ITERATIONS = 120_000
     }
 }

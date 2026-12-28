@@ -3,7 +3,7 @@ package com.museai.container
 import android.net.Uri
 
 /**
- * Exact-origin security policy for Warkop Muse WebViews (1.7.1).
+ * Exact-origin security policy for Warkop Muse WebViews (1.8.0).
  *
  * A page is trusted only when it is HTTPS on host `muse.ai` or a true
  * subdomain of it (`*.muse.ai`). Substring lookalikes such as
@@ -109,6 +109,50 @@ object MuseSecurityPolicy {
     fun isTrustedMuseUrl(rawUrl: String?): Boolean {
         val url = rawUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return false
         return isTrustedMuseUri(runCatching { Uri.parse(url) }.getOrNull())
+    }
+
+    private fun normalizedPort(uri: Uri?): Int =
+        if (uri == null || uri.port == -1) 443 else uri.port
+
+    /**
+     * True only when [origin] is exactly the origin of the page at
+     * [pageUrl]: same scheme, same host (a trusted subdomain is NOT the
+     * same origin as muse.ai), same effective port, and both trusted.
+     * Camera/mic grants must use this, not just [isTrustedMuseUri], so a
+     * request minted by another Muse subdomain/frame cannot ride on the
+     * visible page's permission prompt.
+     */
+    fun isExactOriginMatch(origin: Uri?, pageUrl: String?): Boolean {
+        if (!isTrustedMuseUri(origin)) return false
+        val page = runCatching { Uri.parse(pageUrl?.trim().orEmpty()) }.getOrNull()
+            ?: return false
+        if (!isTrustedMuseUri(page)) return false
+        val originHost = origin?.host?.trim()?.lowercase()?.trimEnd('.') ?: return false
+        val pageHost = page.host?.trim()?.lowercase()?.trimEnd('.') ?: return false
+        return originHost == pageHost &&
+            normalizedPort(origin) == normalizedPort(page)
+    }
+
+    /**
+     * Minimal, non-sensitive form of a Muse URL that is safe to persist
+     * (e.g. as an account's last-opened page): scheme + host + path only.
+     * Query and fragment are always stripped — they can carry tokens,
+     * codes, search text, or message ids — as is any userinfo/port.
+     * Returns null for anything that is not an exact trusted Muse URL.
+     * The path itself is kept so reopening lands on the same chat/space;
+     * callers must still drop transient auth/callback paths.
+     */
+    fun sanitizeSavedMuseUrl(rawUrl: String?): String? {
+        val url = rawUrl?.trim()?.takeIf { it.isNotEmpty() && it.length <= 4096 }
+            ?: return null
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return null
+        if (!isTrustedMuseUri(uri)) return null
+        val host = uri.host?.trim()?.lowercase()?.trimEnd('.') ?: return null
+        // encodedPath preserves existing percent-encoding without letting
+        // a decoded '?'/'#' from the path smuggle a query/fragment back in.
+        val path = uri.encodedPath?.takeIf { it.isNotEmpty() } ?: "/"
+        if (path.length > 1024) return null
+        return "https://$host$path"
     }
 
     /** True for a known login host over HTTPS with no userinfo tricks. */

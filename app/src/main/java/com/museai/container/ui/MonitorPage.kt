@@ -1,7 +1,10 @@
 package com.museai.container.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,10 +20,17 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MarkChatUnread
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -51,6 +61,14 @@ fun MonitorPage(
     onCloseWarmTab: (MuseAccount) -> Unit = {},
     onCloseAllWarmTabs: () -> Unit = {},
     onResetSession: (MuseAccount) -> Unit = {},
+    /** 1.8.0 health dashboard inputs (all optional, derived when absent). */
+    rendererDeadAccountIds: Set<String> = emptySet(),
+    memberWakeStatuses: Map<String, String> = emptyMap(),
+    groupMemberIds: Set<String> = emptySet(),
+    activeDispatchAccountIds: Set<String> = emptySet(),
+    maxWarmWebViews: Int = 3,
+    onWakeGroup: () -> Unit = {},
+    onWakeAccount: (MuseAccount) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val syncedCount = remember(accounts) { accounts.count { it.usageQuota != null } }
@@ -157,6 +175,346 @@ fun MonitorPage(
                                 onClick = onRefreshTelemetry,
                                 modifier = Modifier.weight(1f)
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Card 2 (1.8.0): Account health dashboard
+        item(key = "health_card", contentType = "health") {
+            val healthByAccount = accounts.map { account ->
+                val wakeStatus = memberWakeStatuses[account.id].orEmpty()
+                val state = when {
+                    account.id in rendererDeadAccountIds ->
+                        AccountHealthState.RENDERER_DEAD
+                    account.sessionExpired || account.id !in cookieAccountIds ->
+                        AccountHealthState.NOT_LOGGED_IN
+                    wakeStatus.startsWith("Menyiapkan") ->
+                        AccountHealthState.WAKING
+                    wakeStatus.startsWith("Gagal") ||
+                        wakeStatus.startsWith("Diblokir") ->
+                        AccountHealthState.FAILED
+                    account.id in warmAccountIds -> AccountHealthState.READY
+                    wakeStatus.startsWith("Siap") -> AccountHealthState.READY
+                    else -> AccountHealthState.SLEEPING
+                }
+                account to AccountHealth(
+                    accountId = account.id,
+                    state = state,
+                    isWarm = account.id in warmAccountIds,
+                    hasLoginCookie = account.id in cookieAccountIds,
+                    detail = wakeStatus
+                )
+            }
+            val ramLevel = ramWarningLevel(
+                deviceRamPercent = telemetry.deviceRamPercent,
+                warmCount = warmAccountIds.size,
+                maxWarmWebViews = maxWarmWebViews
+            )
+            Box(modifier = Modifier.padding(horizontal = 18.dp)) {
+                EditorialCard(
+                    shape = RoundedCornerShape(24.dp),
+                    containerColor = MuseColors.SurfaceWhite,
+                    borderColor = if (ramLevel == RamWarningLevel.OK) {
+                        MuseColors.BorderSubtle
+                    } else {
+                        MuseColors.StatusDanger.copy(alpha = 0.45f)
+                    }
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.HealthAndSafety,
+                                    contentDescription = null,
+                                    tint = MuseColors.Accent,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column {
+                                    Text(
+                                        "Kesehatan Akun",
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = MuseColors.TextPrimary
+                                    )
+                                    Text(
+                                        "Siap, tidur, belum login, renderer mati, RAM hangat",
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontSize = 11.sp
+                                        ),
+                                        color = MuseColors.TextSecondary
+                                    )
+                                }
+                            }
+                            if (groupMemberIds.isNotEmpty()) {
+                                Surface(
+                                    onClick = onWakeGroup,
+                                    shape = CircleShape,
+                                    color = MuseColors.Accent
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(
+                                            horizontal = 11.dp,
+                                            vertical = 7.dp
+                                        ),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.WbSunny,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            "Bangunkan grup",
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AccountHealthState.entries.forEach { state ->
+                                val count = healthByAccount.count {
+                                    it.second.state == state
+                                }
+                                CompactStatTile(
+                                    label = state.label,
+                                    value = "$count",
+                                    valueColor = when (state) {
+                                        AccountHealthState.READY ->
+                                            MuseColors.StatusLiveText
+                                        AccountHealthState.RENDERER_DEAD,
+                                        AccountHealthState.FAILED ->
+                                            MuseColors.StatusDanger
+                                        AccountHealthState.NOT_LOGGED_IN ->
+                                            MuseColors.StatusDangerText
+                                        else -> MuseColors.TextPrimary
+                                    }
+                                )
+                            }
+                            CompactStatTile(
+                                label = "Hangat di RAM",
+                                value = "${warmAccountIds.size}/$maxWarmWebViews",
+                                valueColor = MuseColors.TextPrimary
+                            )
+                            CompactStatTile(
+                                label = "RAM HP",
+                                value = "${telemetry.deviceRamPercent}%",
+                                valueColor = if (ramLevel == RamWarningLevel.OK) {
+                                    MuseColors.TextPrimary
+                                } else {
+                                    MuseColors.StatusDanger
+                                }
+                            )
+                        }
+
+                        if (ramLevel != RamWarningLevel.OK) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MuseColors.StatusDanger.copy(alpha = 0.10f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    MuseColors.StatusDanger.copy(alpha = 0.35f)
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(11.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.WarningAmber,
+                                        contentDescription = null,
+                                        tint = MuseColors.StatusDanger,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = if (ramLevel == RamWarningLevel.CRITICAL) {
+                                            "RAM kritis (${telemetry.deviceRamPercent}%). " +
+                                                "Tutup tab hangat atau pakai mode Hemat di Pengaturan " +
+                                                "agar renderer tidak mati."
+                                        } else {
+                                            "RAM mulai penuh (${telemetry.deviceRamPercent}%, " +
+                                                "${warmAccountIds.size}/$maxWarmWebViews WebView hangat). " +
+                                                "Pertimbangkan mode Hemat/Seimbang."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MuseColors.TextPrimary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (warmAccountIds.isNotEmpty()) {
+                                        Surface(
+                                            onClick = onCloseAllWarmTabs,
+                                            shape = CircleShape,
+                                            color = MuseColors.StatusDangerBg
+                                        ) {
+                                            Text(
+                                                "Bebaskan",
+                                                color = MuseColors.StatusDangerText,
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontWeight = FontWeight.Bold
+                                                ),
+                                                modifier = Modifier.padding(
+                                                    horizontal = 10.dp,
+                                                    vertical = 6.dp
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (accounts.isEmpty()) {
+                            Text(
+                                "Belum ada akun untuk dipantau.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MuseColors.TextSecondary
+                            )
+                        } else {
+                            healthByAccount.forEach { (account, health) ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(MuseColors.SurfaceSoft)
+                                        .padding(horizontal = 11.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(9.dp)
+                                ) {
+                                    AccountAvatar(
+                                        account = account,
+                                        size = 30.dp,
+                                        showLiveDot = health.isWarm
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            account.label +
+                                                if (account.id in groupMemberIds) {
+                                                    " • grup aktif"
+                                                } else {
+                                                    ""
+                                                },
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = MuseColors.TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = buildString {
+                                                append(health.state.label)
+                                                if (health.isWarm) append(" • di RAM")
+                                                if (account.id in activeDispatchAccountIds) {
+                                                    append(" • mengerjakan tugas grup")
+                                                }
+                                                if (health.detail.isNotBlank() &&
+                                                    health.detail != health.state.label
+                                                ) {
+                                                    append(" • ${health.detail}")
+                                                }
+                                            },
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontSize = 11.sp
+                                            ),
+                                            color = MuseColors.TextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = when (health.state) {
+                                            AccountHealthState.READY ->
+                                                Icons.Rounded.CheckCircle
+                                            AccountHealthState.SLEEPING ->
+                                                Icons.Rounded.Bedtime
+                                            AccountHealthState.NOT_LOGGED_IN ->
+                                                Icons.Rounded.Lock
+                                            AccountHealthState.WAKING ->
+                                                Icons.Rounded.Refresh
+                                            AccountHealthState.RENDERER_DEAD,
+                                            AccountHealthState.FAILED ->
+                                                Icons.Rounded.WarningAmber
+                                        },
+                                        contentDescription = health.state.label,
+                                        tint = when (health.state) {
+                                            AccountHealthState.READY ->
+                                                MuseColors.StatusLiveText
+                                            AccountHealthState.RENDERER_DEAD,
+                                            AccountHealthState.FAILED,
+                                            AccountHealthState.NOT_LOGGED_IN ->
+                                                MuseColors.StatusDanger
+                                            else -> MuseColors.TextMuted
+                                        },
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                    Surface(
+                                        onClick = {
+                                            when (health.state) {
+                                                AccountHealthState.NOT_LOGGED_IN,
+                                                AccountHealthState.RENDERER_DEAD ->
+                                                    onOpenAccount(account)
+                                                AccountHealthState.READY ->
+                                                    onOpenAccount(account)
+                                                else -> onWakeAccount(account)
+                                            }
+                                        },
+                                        shape = CircleShape,
+                                        color = MuseColors.SurfaceWhite,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            MuseColors.BorderSubtle
+                                        )
+                                    ) {
+                                        Text(
+                                            text = when (health.state) {
+                                                AccountHealthState.NOT_LOGGED_IN -> "Login"
+                                                AccountHealthState.RENDERER_DEAD -> "Pulihkan"
+                                                AccountHealthState.READY -> "Buka"
+                                                AccountHealthState.WAKING -> "Menyiapkan"
+                                                else -> "Bangunkan"
+                                            },
+                                            color = MuseColors.TextPrimary,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            modifier = Modifier.padding(
+                                                horizontal = 10.dp,
+                                                vertical = 6.dp
+                                            )
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

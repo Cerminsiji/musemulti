@@ -17,7 +17,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -69,9 +74,16 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.RateReview
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.AlertDialog
@@ -122,6 +134,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
+import com.museai.container.AccountTaskPhase
 import com.museai.container.DEFAULT_ROOM_DISPLAY_NAME
 import com.museai.container.GroupRoom
 import com.museai.container.MAX_ROOM_DISPLAY_NAME_LENGTH
@@ -140,6 +153,8 @@ internal fun GroupRoomPage(
     warmAccountIds: Set<String>,
     onOpenAccount: (MuseAccount) -> Unit,
     onWakeAccount: (MuseAccount) -> Unit,
+    /** Wake every member of the active group (staged by the caller). */
+    onWakeGroup: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -182,6 +197,92 @@ internal fun GroupRoomPage(
     var draftFieldValue by remember { mutableStateOf(TextFieldValue(room.draft)) }
     val listState = rememberLazyListState()
     val composerFocusRequester = remember { FocusRequester() }
+    // 1.8.0 local UI hooks: template row + per-account task markers.
+    // Real dispatch/call state always wins over these local markers.
+    var showInstructionPresets by rememberSaveable { mutableStateOf(false) }
+    var showTaskStatus by rememberSaveable { mutableStateOf(false) }
+    var taskStatusOverrides by remember {
+        mutableStateOf<Map<String, GroupTaskStatus>>(emptyMap())
+    }
+    var callStartedAtMs by remember { mutableStateOf(0L) }
+    var callElapsedSeconds by remember { mutableStateOf(0) }
+
+    LaunchedEffect(room.callMemberIds.isNotEmpty()) {
+        if (room.callMemberIds.isNotEmpty()) {
+            if (callStartedAtMs == 0L) callStartedAtMs = System.currentTimeMillis()
+            while (room.callMemberIds.isNotEmpty()) {
+                callElapsedSeconds =
+                    ((System.currentTimeMillis() - callStartedAtMs) / 1000L).toInt()
+                delay(1000L)
+            }
+        } else {
+            callStartedAtMs = 0L
+            callElapsedSeconds = 0
+        }
+    }
+
+    fun mentionTokenRegex(handle: String): Regex =
+        Regex("(?i)(?<![\\p{L}\\p{N}_@])@${Regex.escape(handle)}(?![\\p{L}\\p{N}_])")
+
+    fun draftHasMention(handle: String): Boolean =
+        mentionTokenRegex(handle).containsMatchIn(draftFieldValue.text)
+
+    /**
+     * Insert [token] (e.g. "@semua") at the composer cursor, replacing any
+     * selection. No-op when the token is already present, so chips can
+     * never create duplicate mentions.
+     */
+    fun insertMentionAtCursor(handle: String) {
+        val token = "@$handle"
+        if (draftHasMention(handle)) {
+            runCatching { composerFocusRequester.requestFocus() }
+            return
+        }
+        val current = draftFieldValue
+        val start = current.selection.start.coerceIn(0, current.text.length)
+        val end = current.selection.end.coerceIn(start, current.text.length)
+        val before = current.text.substring(0, start)
+        val after = current.text.substring(end)
+        val prefix = if (before.isEmpty() || before.last().isWhitespace()) "" else " "
+        val suffix = if (after.isNotEmpty() && after.first().isWhitespace()) "" else " "
+        val inserted = "$prefix$token$suffix"
+        val newText = before + inserted + after
+        val cursor = before.length + inserted.length
+        draftFieldValue = TextFieldValue(newText, TextRange(cursor))
+        room.draft = newText
+        localError = null
+        runCatching { composerFocusRequester.requestFocus() }
+    }
+
+    fun removeMentionToken(handle: String) {
+        val cleaned = mentionTokenRegex(handle)
+            .replace(draftFieldValue.text, " ")
+            .replace(Regex("[ \\t]{2,}"), " ")
+            .trimStart()
+        draftFieldValue = TextFieldValue(cleaned, TextRange(cleaned.length))
+        room.draft = cleaned
+        localError = null
+    }
+
+    /** Insert a template/instruction text at the cursor (keeps mentions). */
+    fun insertTextAtCursor(text: String) {
+        val current = draftFieldValue
+        val start = current.selection.start.coerceIn(0, current.text.length)
+        val end = current.selection.end.coerceIn(start, current.text.length)
+        val before = current.text.substring(0, start)
+        val after = current.text.substring(end)
+        val prefix = if (before.isEmpty() || before.last().isWhitespace()) "" else " "
+        val suffix = if (after.isEmpty() || after.first().isWhitespace()) "" else " "
+        val inserted = "$prefix$text$suffix"
+        val newText = before + inserted + after
+        draftFieldValue = TextFieldValue(
+            newText,
+            TextRange(before.length + inserted.length)
+        )
+        room.draft = newText
+        localError = null
+        runCatching { composerFocusRequester.requestFocus() }
+    }
 
     val coroutineScope = rememberCoroutineScope()
     var isRecordingVoice by remember { mutableStateOf(false) }
@@ -602,6 +703,39 @@ internal fun GroupRoomPage(
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Surface(
+                    onClick = {
+                        onWakeGroup()
+                        Toast.makeText(
+                            context,
+                            "Membangunkan semua anggota grup...",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    shape = CircleShape,
+                    color = MuseColors.Accent
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.WbSunny,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            "Bangunkan grup",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Bold
+                            ),
+                            maxLines = 1
+                        )
+                    }
+                }
                 room.members.forEach { member ->
                     val status = room.memberWakeStatuses[member.account.id]
                         ?: when {
@@ -1045,8 +1179,468 @@ internal fun GroupRoomPage(
                     }
                 }
 
+                // 1.8.0 mention chips: prominent @semua + one chip per member.
+                // Tap inserts at the cursor (never duplicates); tap again on an
+                // active chip removes that mention.
+                if (room.members.isNotEmpty()) {
+                    val everyoneActive = draftHasMention("semua")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            onClick = {
+                                if (everyoneActive) {
+                                    removeMentionToken("semua")
+                                } else {
+                                    insertMentionAtCursor("semua")
+                                }
+                            },
+                            enabled = !isRecordingVoice,
+                            shape = CircleShape,
+                            color = if (everyoneActive) MuseColors.Accent else MuseColors.AccentSoft,
+                            border = BorderStroke(
+                                if (everyoneActive) 2.dp else 1.dp,
+                                MuseColors.Accent
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(
+                                    horizontal = 13.dp,
+                                    vertical = 8.dp
+                                ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Groups,
+                                    contentDescription = null,
+                                    tint = if (everyoneActive) Color.White else MuseColors.Accent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    "@semua",
+                                    color = if (everyoneActive) Color.White else MuseColors.AccentText,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                )
+                                Text(
+                                    "${room.members.size} anggota",
+                                    color = if (everyoneActive) Color.White else MuseColors.TextSecondary,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp)
+                                )
+                                if (everyoneActive) {
+                                    Icon(
+                                        Icons.Rounded.Check,
+                                        contentDescription = "Semua anggota ter-tag",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                        }
+                        room.members.forEach { member ->
+                            val active = draftHasMention(member.mention) ||
+                                member.account.id in room.selectedIds
+                            Surface(
+                                onClick = {
+                                    if (draftHasMention(member.mention)) {
+                                        removeMentionToken(member.mention)
+                                        room.selectedIds =
+                                            room.selectedIds - member.account.id
+                                    } else if (!member.hasSavedCookie) {
+                                        onOpenAccount(member.account)
+                                    } else {
+                                        room.selectedIds =
+                                            room.selectedIds + member.account.id
+                                        insertMentionAtCursor(member.mention)
+                                    }
+                                },
+                                enabled = !isRecordingVoice,
+                                shape = CircleShape,
+                                color = if (active) MuseColors.AccentSoft else MuseColors.SurfaceSoft,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (active) MuseColors.Accent else MuseColors.BorderSubtle
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(
+                                        start = 5.dp,
+                                        end = 10.dp,
+                                        top = 5.dp,
+                                        bottom = 5.dp
+                                    ),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    AccountAvatar(
+                                        account = member.account,
+                                        size = 20.dp,
+                                        showLiveDot = member.account.id in warmAccountIds
+                                    )
+                                    Text(
+                                        if (member.hasSavedCookie) {
+                                            "@${member.mention}"
+                                        } else {
+                                            "${member.account.label} (login)"
+                                        },
+                                        color = if (active) {
+                                            MuseColors.AccentText
+                                        } else {
+                                            MuseColors.TextPrimary
+                                        },
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = if (active) {
+                                                FontWeight.Bold
+                                            } else {
+                                                FontWeight.Normal
+                                            }
+                                        ),
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 1.8.0 composer tools: instruction presets + task status.
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        onClick = { showInstructionPresets = !showInstructionPresets },
+                        shape = CircleShape,
+                        color = if (showInstructionPresets) {
+                            MuseColors.AccentSoft
+                        } else {
+                            MuseColors.SurfaceSoft
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (showInstructionPresets) {
+                                MuseColors.Accent
+                            } else {
+                                MuseColors.BorderSubtle
+                            }
+                        )
+                    ) {
+                        Text(
+                            "Template tugas",
+                            color = MuseColors.TextPrimary,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Bold
+                            ),
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                        )
+                    }
+                    Surface(
+                        onClick = { showTaskStatus = !showTaskStatus },
+                        shape = CircleShape,
+                        color = if (showTaskStatus) {
+                            MuseColors.AccentSoft
+                        } else {
+                            MuseColors.SurfaceSoft
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (showTaskStatus) MuseColors.Accent else MuseColors.BorderSubtle
+                        )
+                    ) {
+                        Text(
+                            "Status tugas" + if (room.activeDispatchAccountIds.isNotEmpty()) {
+                                " • ${room.activeDispatchAccountIds.size} jalan"
+                            } else {
+                                ""
+                            },
+                            color = MuseColors.TextPrimary,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Bold
+                            ),
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                        )
+                    }
+                    if (isRecordingVoice) {
+                        Surface(shape = CircleShape, color = MuseColors.StatusDanger) {
+                            Row(
+                                modifier = Modifier.padding(
+                                    horizontal = 10.dp,
+                                    vertical = 7.dp
+                                ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.GraphicEq,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    "Voice note → teks lokal",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                )
+                            }
+                        }
+                    } else if (room.callMemberIds.isNotEmpty()) {
+                        Surface(shape = CircleShape, color = MuseColors.Accent) {
+                            Row(
+                                modifier = Modifier.padding(
+                                    horizontal = 10.dp,
+                                    vertical = 7.dp
+                                ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.RecordVoiceOver,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    "Call ${callElapsedSeconds / 60}:" +
+                                        "%02d".format(callElapsedSeconds % 60),
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (showInstructionPresets) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            GroupInstructionPreset.entries.forEach { preset ->
+                                val icon = when (preset) {
+                                    GroupInstructionPreset.RISET -> Icons.Rounded.Search
+                                    GroupInstructionPreset.PRODUKSI -> Icons.Rounded.Movie
+                                    GroupInstructionPreset.REVIEW -> Icons.Rounded.RateReview
+                                    GroupInstructionPreset.UPLOAD -> Icons.Rounded.CloudUpload
+                                }
+                                Surface(
+                                    onClick = {
+                                        insertTextAtCursor(preset.template)
+                                        showInstructionPresets = false
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MuseColors.SurfaceSoft,
+                                    border = BorderStroke(1.dp, MuseColors.BorderSubtle)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(
+                                            horizontal = 11.dp,
+                                            vertical = 8.dp
+                                        ),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            icon,
+                                            contentDescription = null,
+                                            tint = MuseColors.Accent,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Column {
+                                            Text(
+                                                preset.label,
+                                                color = MuseColors.TextPrimary,
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            )
+                                            Text(
+                                                preset.hint,
+                                                color = MuseColors.TextSecondary,
+                                                style = MaterialTheme.typography.bodySmall.copy(
+                                                    fontSize = 10.sp
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Text(
+                            "Template disisipkan di posisi kursor. Tag @nama atau @semua dulu, lalu isi bagian [dalam kurung].",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                            color = MuseColors.TextSecondary
+                        )
+                    }
+                }
+
+                if (showTaskStatus && room.members.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MuseColors.SurfaceSoft,
+                        border = BorderStroke(1.dp, MuseColors.BorderSubtle),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                "Status tugas per akun",
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = MuseColors.TextPrimary
+                            )
+                            room.members.forEach { member ->
+                                val backendTask = room.accountTaskStatuses[member.account.id]
+                                val realStatus = when {
+                                    backendTask != null -> when (backendTask.phase) {
+                                        AccountTaskPhase.WAITING -> GroupTaskStatus.WAITING
+                                        AccountTaskPhase.WAKING -> GroupTaskStatus.WAKING
+                                        AccountTaskPhase.TYPING -> GroupTaskStatus.TYPING
+                                        AccountTaskPhase.SENT -> GroupTaskStatus.SENT
+                                        AccountTaskPhase.REPLYING -> GroupTaskStatus.REPLYING
+                                        AccountTaskPhase.FAILED -> GroupTaskStatus.FAILED
+                                    }
+                                    member.account.id in room.activeDispatchAccountIds ->
+                                        GroupTaskStatus.WORKING
+                                    member.account.id in room.callMemberIds ->
+                                        GroupTaskStatus.IN_CALL
+                                    member.account.id in room.selectedIds ||
+                                        draftHasMention(member.mention) ||
+                                        draftHasMention("semua") ->
+                                        GroupTaskStatus.SELECTED
+                                    else -> null
+                                }
+                                val shownStatus = realStatus
+                                    ?: taskStatusOverrides[member.account.id]
+                                    ?: GroupTaskStatus.IDLE
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    AccountAvatar(
+                                        account = member.account,
+                                        size = 24.dp,
+                                        showLiveDot =
+                                            member.account.id in warmAccountIds
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            member.account.label,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = MuseColors.TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            backendTask?.detail?.takeIf { it.isNotBlank() }
+                                                ?: room.memberWakeStatuses[member.account.id]
+                                                ?: when {
+                                                    !member.hasSavedCookie -> "Belum login"
+                                                    member.account.id in warmAccountIds -> "Siap"
+                                                    else -> "Tidur"
+                                                },
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontSize = 10.sp
+                                            ),
+                                            color = MuseColors.TextSecondary,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    Surface(
+                                        onClick = {
+                                            // Local marker hook: cycles only when
+                                            // no real dispatch/call state is live.
+                                            if (realStatus == null) {
+                                                val next = when (
+                                                    taskStatusOverrides[member.account.id]
+                                                ) {
+                                                    null, GroupTaskStatus.IDLE ->
+                                                        GroupTaskStatus.WAITING
+                                                    GroupTaskStatus.WAITING ->
+                                                        GroupTaskStatus.DONE
+                                                    GroupTaskStatus.DONE ->
+                                                        GroupTaskStatus.FAILED
+                                                    else -> GroupTaskStatus.IDLE
+                                                }
+                                                taskStatusOverrides =
+                                                    taskStatusOverrides +
+                                                        (member.account.id to next)
+                                            }
+                                        },
+                                        shape = CircleShape,
+                                        color = when (shownStatus) {
+                                            GroupTaskStatus.WORKING,
+                                            GroupTaskStatus.WAKING,
+                                            GroupTaskStatus.TYPING,
+                                            GroupTaskStatus.SENT,
+                                            GroupTaskStatus.REPLYING,
+                                            GroupTaskStatus.IN_CALL -> MuseColors.Accent
+                                            GroupTaskStatus.DONE -> MuseColors.AccentSoft
+                                            GroupTaskStatus.FAILED ->
+                                                MuseColors.StatusDanger.copy(alpha = 0.14f)
+                                            else -> MuseColors.SurfaceWhite
+                                        },
+                                        border = BorderStroke(
+                                            1.dp,
+                                            MuseColors.BorderSubtle
+                                        )
+                                    ) {
+                                        Text(
+                                            shownStatus.label,
+                                            color = when (shownStatus) {
+                                                GroupTaskStatus.WORKING,
+                                                GroupTaskStatus.WAKING,
+                                                GroupTaskStatus.TYPING,
+                                                GroupTaskStatus.SENT,
+                                                GroupTaskStatus.REPLYING,
+                                                GroupTaskStatus.IN_CALL -> Color.White
+                                                GroupTaskStatus.FAILED ->
+                                                    MuseColors.StatusDanger
+                                                else -> MuseColors.TextPrimary
+                                            },
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            modifier = Modifier.padding(
+                                                horizontal = 10.dp,
+                                                vertical = 5.dp
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                "Status mengikuti proses nyata per akun, termasuk alasan gagal. Ketuk label hanya untuk penanda lokal saat akun siaga.",
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp),
+                                color = MuseColors.TextSecondary
+                            )
+                        }
+                    }
+                }
+
                 // Selected Muse account chips (clearly show selected account names)
-                if (selectedMembers.isNotEmpty()) {
+                if (selectedMembers.isNotEmpty() || draftHasMention("semua")) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1059,6 +1653,38 @@ internal fun GroupRoomPage(
                             style = MaterialTheme.typography.labelMedium,
                             color = MuseColors.TextMuted
                         )
+                        if (draftHasMention("semua")) {
+                            Surface(
+                                onClick = { removeMentionToken("semua") },
+                                shape = CircleShape,
+                                color = MuseColors.Accent
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(
+                                        start = 10.dp,
+                                        end = 7.dp,
+                                        top = 5.dp,
+                                        bottom = 5.dp
+                                    ),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        "@semua (${room.members.size})",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    )
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = "Hapus tag @semua",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                            }
+                        }
                         selectedMembers.forEach { member ->
                             SelectedRecipientChip(
                                 member = member,
@@ -1090,16 +1716,57 @@ internal fun GroupRoomPage(
                                 tint = MuseColors.Accent,
                                 modifier = Modifier.size(18.dp)
                             )
-                            Text(
-                                text = if (callActive) {
-                                    "Call aktif. Ketuk mic, bicara, lalu Stop: jawaban dibacakan."
-                                } else {
-                                    "Call suara dengan akun terpilih (${selectedMembers.size})"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MuseColors.TextPrimary,
-                                modifier = Modifier.weight(1f)
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (callActive) {
+                                        val names = room.members
+                                            .filter { it.account.id in room.callMemberIds }
+                                            .joinToString(", ") { it.account.label }
+                                        "Call aktif ${callElapsedSeconds / 60}:" +
+                                            "%02d".format(callElapsedSeconds % 60) +
+                                            if (names.isNotBlank()) " • $names" else ""
+                                    } else {
+                                        "Call suara dengan akun terpilih (${selectedMembers.size})"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = MuseColors.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (callActive) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = when {
+                                                isRecordingVoice -> Icons.Rounded.Mic
+                                                room.activeDispatchAccountIds.isNotEmpty() ->
+                                                    Icons.Rounded.VolumeUp
+                                                else -> Icons.Rounded.GraphicEq
+                                            },
+                                            contentDescription = null,
+                                            tint = MuseColors.Accent,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Text(
+                                            text = when {
+                                                isRecordingVoice -> "Kamu bicara..."
+                                                room.activeDispatchAccountIds.isNotEmpty() ->
+                                                    "Muse menjawab, jawaban dibacakan"
+                                                else -> "Ketuk mic, bicara, lalu Stop"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontSize = 11.sp
+                                            ),
+                                            color = MuseColors.TextSecondary,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
                             Text(
                                 text = if (callActive) "Akhiri" else "Mulai Call",
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
@@ -1178,20 +1845,65 @@ internal fun GroupRoomPage(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            val pulseTransition = rememberInfiniteTransition(
+                                label = "voice_pulse"
+                            )
+                            val pulseAlpha by pulseTransition.animateFloat(
+                                initialValue = 0.35f,
+                                targetValue = 1f,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(durationMillis = 520),
+                                    repeatMode = RepeatMode.Reverse
+                                ),
+                                label = "voice_pulse_alpha"
+                            )
                             Box(
                                 modifier = Modifier
                                     .size(9.dp)
+                                    .alpha(pulseAlpha)
                                     .clip(CircleShape)
                                     .background(MuseColors.StatusDanger)
                             )
-                            Text(
-                                text = "Mendengarkan  $timerText  •  Ketuk Stop untuk selesai",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = MuseColors.TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                listOf(7, 13, 18, 11, 15).forEachIndexed { index, heightDp ->
+                                    Box(
+                                        modifier = Modifier
+                                            .width(3.dp)
+                                            .height(
+                                                (heightDp *
+                                                    (0.55f + 0.45f * pulseAlpha) *
+                                                    if (index % 2 == 0) 1f else 0.8f).dp
+                                            )
+                                            .clip(CircleShape)
+                                            .background(MuseColors.StatusDanger)
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Voice note  $timerText  •  ketuk Stop untuk selesai",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = MuseColors.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = partialTranscript.ifBlank {
+                                        "Mendengarkan... transkrip lokal di perangkat"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 11.sp
+                                    ),
+                                    color = MuseColors.TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                             Text(
                                 text = "Batal",
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),

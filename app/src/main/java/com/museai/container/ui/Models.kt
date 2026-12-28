@@ -149,3 +149,138 @@ data class HomeTelemetry(
     val isProbing: Boolean = false,
     val lastUpdatedText: String = "-"
 )
+
+// ---- Warkop Muse 1.8.0 UI models (self-contained; no backend dependency) ----
+
+/** Health of one account as shown on the Monitor dashboard. */
+enum class AccountHealthState(val label: String) {
+    READY("Siap"),
+    WAKING("Menyiapkan"),
+    SLEEPING("Tidur"),
+    NOT_LOGGED_IN("Belum login"),
+    RENDERER_DEAD("Renderer mati"),
+    FAILED("Gagal bangun")
+}
+
+@Immutable
+data class AccountHealth(
+    val accountId: String,
+    val state: AccountHealthState,
+    val isWarm: Boolean = false,
+    val hasLoginCookie: Boolean = false,
+    val detail: String = ""
+)
+
+/** Per-account group task status. Real dispatch/call state wins over the
+ *  local UI override hook ([GroupTaskUiState.localOverride]). */
+enum class GroupTaskStatus(val label: String) {
+    IDLE("Siaga"),
+    SELECTED("Terpilih"),
+    WORKING("Mengerjakan"),
+    WAKING("Membangunkan"),
+    TYPING("Mengetik"),
+    SENT("Terkirim"),
+    REPLYING("Membalas"),
+    IN_CALL("Di call"),
+    WAITING("Menunggu"),
+    DONE("Selesai"),
+    FAILED("Gagal")
+}
+
+@Immutable
+data class GroupTaskUiState(
+    val accountId: String,
+    val status: GroupTaskStatus = GroupTaskStatus.IDLE,
+    /** Local-only manual marker set from the UI; never sent anywhere. */
+    val localOverride: GroupTaskStatus? = null,
+    val detail: String = ""
+)
+
+/** Group instruction templates inserted into the Ruang Ngopi composer. */
+enum class GroupInstructionPreset(
+    val label: String,
+    val hint: String,
+    val template: String
+) {
+    RISET(
+        label = "Riset",
+        hint = "Cari & bandingkan",
+        template = "Tugas riset: [topik]. Cari sumber yang relevan, bandingkan temuan terpenting, " +
+            "tandai mana yang terverifikasi dan mana yang masih dugaan, lalu tutup dengan rekomendasi singkat."
+    ),
+    PRODUKSI(
+        label = "Produksi",
+        hint = "Buat hasil siap pakai",
+        template = "Tugas produksi: buat [hasil yang diminta] untuk [tujuan/audiens]. " +
+            "Ikuti batasan ini: [batasan]. Kirim hasil akhir yang siap dipakai, bukan hanya rencana."
+    ),
+    REVIEW(
+        label = "Review",
+        hint = "Periksa & nilai",
+        template = "Tugas review: periksa [materi/hasil] ini. Nilai kelebihan dan kekurangannya, " +
+            "tandai kesalahan atau risiko yang harus diperbaiki, lalu beri saran perbaikan yang konkret."
+    ),
+    UPLOAD(
+        label = "Upload",
+        hint = "Siapkan unggahan",
+        template = "Tugas upload: siapkan [materi] untuk diunggah ke [platform]. " +
+            "Lengkapi judul, caption/deskripsi, dan checklist sebelum publish; jangan publish sebelum saya konfirmasi."
+    )
+}
+
+/** Smart-RAM preset mapping onto the existing warm-WebView/sleep settings. */
+enum class SmartRamMode(
+    val label: String,
+    val hint: String,
+    val maxWarmWebViews: Int,
+    val sleepDelaySeconds: Int
+) {
+    HEMAT("Hemat", "1 hangat • tidur 15d", 1, 15),
+    SEIMBANG("Seimbang", "2 hangat • tidur 45d", 2, 45),
+    PERFORMA("Performa", "4 hangat • tidur 5m", 4, 300);
+
+    companion object {
+        fun matching(maxWarmWebViews: Int, sleepDelaySeconds: Int): SmartRamMode? =
+            entries.firstOrNull {
+                it.maxWarmWebViews == maxWarmWebViews &&
+                    it.sleepDelaySeconds == sleepDelaySeconds
+            }
+    }
+}
+
+enum class RamWarningLevel(val label: String) {
+    OK("RAM aman"),
+    HIGH("RAM mulai penuh"),
+    CRITICAL("RAM kritis")
+}
+
+fun ramWarningLevel(deviceRamPercent: Int, warmCount: Int, maxWarmWebViews: Int): RamWarningLevel =
+    when {
+        deviceRamPercent >= 92 -> RamWarningLevel.CRITICAL
+        deviceRamPercent >= 82 || (maxWarmWebViews > 0 && warmCount >= maxWarmWebViews && deviceRamPercent >= 75) ->
+            RamWarningLevel.HIGH
+        else -> RamWarningLevel.OK
+    }
+
+/** Scheduled-backup cadence chosen in Settings (persisted preference). */
+enum class BackupSchedule(val label: String, val intervalMs: Long) {
+    OFF("Mati", 0L),
+    DAILY("Harian", 24L * 60L * 60L * 1000L),
+    WEEKLY("Mingguan", 7L * 24L * 60L * 60L * 1000L);
+
+    companion object {
+        fun fromName(name: String?): BackupSchedule =
+            entries.firstOrNull { it.name == name } ?: OFF
+    }
+}
+
+/** Summary shown before a restore is applied (safe-restore preview). */
+@Immutable
+data class BackupRestorePreview(
+    val accountCount: Int = 0,
+    val groupCount: Int = 0,
+    val messageCount: Int = 0,
+    val appVersion: String = "",
+    val exportedAtText: String = "",
+    val encrypted: Boolean = false
+)

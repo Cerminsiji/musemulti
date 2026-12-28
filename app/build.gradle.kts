@@ -32,8 +32,8 @@ android {
         applicationId = "com.cerminsiji.warkopmuse"
         minSdk = 26
         targetSdk = 34
-        versionCode = 23
-        versionName = "1.7.1"
+        versionCode = 24
+        versionName = "1.8.0"
 
     }
 
@@ -98,4 +98,5 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
+    testImplementation("junit:junit:4.13.2")
 }

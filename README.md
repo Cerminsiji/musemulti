@@ -8,7 +8,7 @@
 
 Aplikasi Android multi-akun untuk [muse.ai](https://muse.ai) dengan identitas visual warkop yang hangat: krem, cokelat kopi, karamel, dan hijau tua.
 
-[![Versi](https://img.shields.io/badge/versi-1.7.1-brown)](https://github.com/Cerminsiji/musemulti/tree/build-apk)
+[![Versi](https://img.shields.io/badge/versi-1.8.0-brown)](https://github.com/Cerminsiji/musemulti/tree/build-apk)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-green)](#cara-instal)
 [![Lisensi](https://img.shields.io/badge/lisensi-MIT-blue)](LICENSE)
 
@@ -20,10 +20,10 @@ Aplikasi Android multi-akun untuk [muse.ai](https://muse.ai) dengan identitas vi
 | | |
 |---|---|
 | Package | `com.cerminsiji.warkopmuse` |
-| Versi | `1.7.1` (`versionCode 23`) |
+| Versi | `1.8.0` (`versionCode 24`) |
 | Android minimum | 8.0 / API 26 |
 | Target SDK | 34 |
-| Nama file APK rilis | `Warkop Muse 1.7.1 signed.APK` |
+| Nama file APK rilis | `Warkop Muse 1.8.0 signed.APK` |
 
 ## Tentang
 
@@ -55,6 +55,9 @@ Fitur grupnya bernama **Ruang Ngopi**: beberapa grup lokal, masing-masing dengan
 - Nama grup bisa diganti dari dialog edit grup atau judul grup (maksimal 40 karakter). Mengganti nama/anggota tidak mengubah riwayat pesan grup tersebut.
 - Notifikasi lokal saat balasan grup selesai dan pengguna tidak sedang melihat grup. Tanpa server push pihak ketiga.
 - Call push-to-talk dengan TTS lokal untuk anggota grup aktif. Dikte suara hanya memakai pengenalan suara on-device bila tersedia; bila tidak tersedia, aplikasi meminta pengguna mengetik manual.
+- Composer Ruang Ngopi punya chip **@semua** yang menonjol plus chip mention tiap anggota: ketuk untuk menyisipkan mention tepat di posisi kursor tanpa duplikat, ketuk lagi pada chip aktif untuk menghapusnya. Chip penerima terpilih juga menampilkan `@semua (N)` yang bisa dihapus.
+- **Template tugas** Riset / Produksi / Review / Upload menyisipkan instruksi siap isi di posisi kursor, dan panel **Status tugas** menunjukkan per akun: Mengerjakan, Di call, Terpilih, atau penanda lokal Menunggu/Selesai/Gagal.
+- Indikator voice note (titik berdenyut, gelombang suara, transkrip parsial, timer) dan call (peserta, durasi, siapa yang bicara, jawaban Muse dibacakan) terlihat langsung di composer. Tombol **Bangunkan grup** tersedia di Ruang Ngopi dan Monitor.
 
 ### Tampilan dan kenyamanan
 
@@ -65,13 +68,17 @@ Fitur grupnya bernama **Ruang Ngopi**: beberapa grup lokal, masing-masing dengan
 ### Backup, hemat RAM, dan update
 
 - Backup/impor lokal (JSON) untuk konfigurasi akun, pengaturan, semua grup Ruang Ngopi beserta anggota dan riwayat pesannya. Backup **tidak** berisi password, cookie, token, atau file avatar.
-- Pengaturan hemat RAM: batas 1–4 WebView hangat, tidur otomatis 15 detik–5 menit, dan bersihkan cache WebView tanpa menghapus login.
-- Update checker membaca GitHub Releases repo ini; cek otomatis saat aplikasi dibuka bisa dimatikan, tombol cek manual tetap tersedia, dan changelog rilis ditampilkan di Pengaturan. Sejak 1.7.1 updater hanya menerima HTTPS ke host GitHub dan asset bernama persis `Warkop Muse <versi> signed.APK`, lalu memverifikasi ukuran, SHA-256 (bila tersedia), package, `versionCode`, `versionName`, dan sertifikat signer sebelum menawarkan pemasangan. **Auto-update belum aktif** sampai Release latest bertanda tangan persisten pertama diterbitkan; sebelum itu aplikasi menampilkan pesan belum ada release.
-- Halaman **Tentang & Diagnostik**: versi, package, potongan signer SHA-256, versi WebView, dukungan multi-profile, ruang bebas, dan tombol salin laporan tanpa data sensitif.
+- **Backup terenkripsi opsional**: ekspor dilindungi passphrase (AES-256-GCM, kunci dari PBKDF2-HMAC-SHA256 120.000 iterasi, salt/IV acak per file). Passphrase tidak disimpan di perangkat; lupa passphrase berarti backup tidak bisa dipulihkan.
+- **Backup terjadwal** Harian/Mingguan: aplikasi mengingatkan ekspor saat dibuka bila sudah waktunya dan menampilkan backup terakhir/berikutnya di Pengaturan. Ini pengingat saat aplikasi dibuka, bukan ekspor latar belakang otomatis.
+- **Restore aman**: impor (biasa maupun terenkripsi) selalu menampilkan ringkasan isi backup—jumlah akun, grup, dan pesan—dan hanya diterapkan setelah konfirmasi eksplisit. Sesi login tidak ikut dipulihkan.
+- Pengaturan hemat RAM: batas 1–4 WebView hangat, tidur otomatis 15 detik–5 menit, dan bersihkan cache WebView tanpa menghapus login. Mode **RAM pintar** Hemat/Seimbang/Performa mengatur keduanya sekaligus, dengan peringatan bila RAM HP mulai penuh/kritis.
+- Tab **Monitor** punya dashboard **Kesehatan Akun**: jumlah Siap, Menyiapkan, Tidur, Belum login, Renderer mati, dan Gagal bangun, plus RAM hangat per akun, aksi Bangunkan/Login/Pulihkan, dan tombol Bangunkan grup.
+- Update checker membaca GitHub Releases repo ini; cek otomatis saat aplikasi dibuka bisa dimatikan, tombol cek manual tetap tersedia, dan changelog rilis ditampilkan di Pengaturan. Sejak 1.7.1 updater hanya menerima HTTPS ke host GitHub dan asset bernama persis `Warkop Muse <versi> signed.APK`, lalu memverifikasi ukuran, SHA-256 (bila tersedia), package, `versionCode`, `versionName`, dan sertifikat signer sebelum menawarkan pemasangan. Tag dan Release dibuat otomatis oleh workflow rilis setiap push ke branch `build-apk` (lihat [Rilis dan auto-release](#rilis-dan-auto-release)); **auto-update aktif** setelah Release latest bertanda tangan persisten pertama terbit, sebelum itu aplikasi menampilkan pesan belum ada release.
+- Halaman **Tentang & Diagnostik**: versi, package, potongan signer SHA-256, versi WebView, dukungan multi-profile, kesehatan akun (hitungan saja), RAM/mode RAM, status grup/tugas/call, status backup, ruang bebas, serta tombol **Salin** dan **Bagikan** laporan satu ketuk. Laporan tidak berisi label akun, nama grup, password, cookie, token, passphrase, atau isi chat.
 
 ## Cara instal
 
-1. Unduh file APK dari [Releases](https://github.com/Cerminsiji/musemulti/releases). Nama file rilis mengikuti format `Warkop Muse <versi> signed.APK`, contohnya `Warkop Muse 1.7.1 signed.APK`, disertai file `.sha256` pendamping. Selama Release bertanda tangan persisten pertama belum diterbitkan, halaman Releases bisa masih kosong dan belum ada APK yang bisa diunduh dari sana.
+1. Unduh file APK dari [Releases](https://github.com/Cerminsiji/musemulti/releases). Nama file rilis mengikuti format `Warkop Muse <versi> signed.APK`, contohnya `Warkop Muse 1.8.0 signed.APK`, disertai file `.sha256` pendamping. Selama Release bertanda tangan persisten pertama belum diterbitkan, halaman Releases bisa masih kosong dan belum ada APK yang bisa diunduh dari sana.
 2. Buka file `.APK` tersebut di HP Android 8.0 atau lebih baru.
 3. Bila diminta, izinkan **“Pasang aplikasi tidak dikenal”** untuk aplikasi yang membuka file APK (mis. File Manager atau browser).
 4. Ketuk **Pasang**, lalu buka Warkop Muse dan tambahkan akun Muse pertamamu.
@@ -88,7 +95,7 @@ Karena tanda tangannya berbeda, APK 1.5.1 dan sesudahnya **tidak bisa menimpa** 
 
 Aplikasi memeriksa rilis terbaru di [GitHub Releases Cerminsiji/musemulti](https://github.com/Cerminsiji/musemulti/releases).
 
-**Status saat ini: auto-update belum aktif.** Belum ada GitHub Release untuk repo ini, jadi pemeriksaan update akan menampilkan pesan bahwa belum ada release. Auto-update baru bekerja setelah Release latest non-draft/non-prerelease bertanda tangan keystore persisten diterbitkan lewat workflow rilis.
+Workflow rilis membuat tag dan Release secara otomatis dari push branch `build-apk`, jadi tidak ada tag atau target branch yang perlu dibuat manual. Auto-update bekerja setelah Release latest non-draft/non-prerelease bertanda tangan keystore persisten pertama terbit; sebelum itu pemeriksaan update menampilkan pesan bahwa belum ada release.
 
 Bila Release seperti itu sudah ada dan versinya lebih baru, aplikasi menawarkan unduhan APK-nya; pemasangan tetap memerlukan persetujuan pengguna di Android. Sejak 1.7.1 updater bersikap fail-closed:
 
@@ -124,15 +131,16 @@ Build rilis bertanda tangan persisten memerlukan keystore sendiri. Salin `keysto
 
 ## Rilis dan auto-release
 
-Workflow [`.github/workflows/release-warkop-muse.yml`](.github/workflows/release-warkop-muse.yml) berjalan saat tag `v*` dipush, atau manual lewat **workflow_dispatch** dengan input tag.
+Workflow [`.github/workflows/release-warkop-muse.yml`](.github/workflows/release-warkop-muse.yml) adalah **auto tag + auto release**: setiap push ke branch `build-apk` memicunya, versi dibaca dari `app/build.gradle.kts`, tag `v<versionName>` dan target commit dibuat otomatis dari commit yang memicu workflow. Jalur lama tetap tersedia: push tag `v*` manual, atau **workflow_dispatch** dengan input tag opsional (kosong berarti otomatis).
 
 Urutan rilis versi berikutnya:
 
-1. Naikkan `versionName` dan `versionCode` di `app/build.gradle.kts`, lalu push ke branch `build-apk`.
-2. Pastikan empat GitHub Secrets signing sudah terpasang (lihat di bawah).
-3. Buat tag yang cocok dengan `versionName`, misalnya `versionName 1.7.1` → tag `v1.7.1`, dari commit terbaru branch `build-apk`. Workflow menolak tag yang tidak persis `v<versionName>`.
-4. Workflow membangun APK, menamainya `Warkop Muse <versi> signed.APK` beserta file `.sha256`, lalu membuat GitHub Release non-draft/non-prerelease/latest.
-5. Update checker di aplikasi membaca release latest tersebut dan mencari asset bernama persis `Warkop Muse <versi> signed.APK` beserta `.sha256`-nya. Auto-update baru aktif mulai release signed pertama ini.
+1. Naikkan `versionName` dan `versionCode` di `app/build.gradle.kts`, lalu push ke branch `build-apk`. Itu saja; tidak perlu membuat tag atau memilih target branch manual.
+2. Pastikan empat GitHub Secrets signing sudah terpasang (lihat di bawah). Tanpa itu workflow gagal sebelum tag/Release dibuat.
+3. Workflow memeriksa tag/Release versi tersebut: bila sudah lengkap, workflow berhenti sukses tanpa duplikat dan tanpa menimpa asset. Bila tag sudah ada menunjuk commit lain, workflow gagal dan tidak memindahkan tag; naikkan versi untuk rilis baru.
+4. Workflow membangun APK `assembleRelease`, memverifikasi package, `versionCode`, `versionName`, tidak debuggable, dan sertifikat signer keystore persisten, lalu menamainya `Warkop Muse <versi> signed.APK` beserta file `.sha256`.
+5. Release dibuat sebagai draft dulu dengan judul `Warkop Muse <versi>`, asset diverifikasi, baru diterbitkan sebagai latest non-draft/non-prerelease. Kegagalan upload meninggalkan draft (bukan latest kosong) yang diperbaiki run berikutnya.
+6. Update checker di aplikasi membaca release latest tersebut dan mencari asset bernama persis `Warkop Muse <versi> signed.APK` beserta `.sha256`-nya.
 
 GitHub Secrets yang dibutuhkan di **Settings → Secrets and variables → Actions** (nama saja; jangan pernah commit nilai secret, keystore, atau password ke repo):
 
@@ -143,11 +151,18 @@ GitHub Secrets yang dibutuhkan di **Settings → Secrets and variables → Actio
 
 Tanpa keempat secrets itu, workflow **gagal dan tidak menerbitkan release apa pun** (fail-closed). Tidak ada fallback APK debug-signed, karena debug key runner bisa berubah dan APK seperti itu tidak bisa menimpa instalasi bertanda tangan persisten.
 
+## Catatan versi 1.8.0
+
+- Composer Ruang Ngopi: chip **@semua** menonjol + chip mention anggota (sisip di kursor, tanpa duplikat, ketuk lagi untuk menghapus), template tugas Riset/Produksi/Review/Upload, panel status tugas per akun, indikator voice note/call, dan tombol Bangunkan grup.
+- Monitor: dashboard Kesehatan Akun (Siap/Menyiapkan/Tidur/Belum login/Renderer mati/Gagal bangun, RAM hangat, peringatan RAM, Bangunkan grup).
+- Pengaturan: mode RAM pintar Hemat/Seimbang/Performa + peringatan RAM, backup terenkripsi passphrase (AES-GCM), jadwal backup Harian/Mingguan berupa pengingat saat aplikasi dibuka, restore dengan pratinjau ringkasan sebelum diterapkan, dan diagnostik satu ketuk untuk disalin/dibagikan tanpa data login.
+- Splash, logo, dan multi-group Ruang Ngopi dipertahankan.
+
 ## Catatan versi 1.7.1
 
 - Perbaikan kritis updater: HTTPS + host GitHub saja, redirect terbatas tanpa downgrade, asset persis sesuai tag, verifikasi ukuran/SHA-256/package/`versionCode`/`versionName`/signer sebelum pemasangan, unduhan bisa dibatalkan, dan cache lama tidak dipasang tanpa verifikasi ulang.
-- Workflow rilis fail-closed: tanpa empat signing secrets tidak ada release yang diterbitkan dan tidak ada fallback debug; asset rilis selalu `Warkop Muse <versi> signed.APK` + `.sha256`.
-- Auto-update tetap belum aktif sampai Release latest bertanda tangan persisten pertama benar-benar diterbitkan.
+- Workflow rilis fail-closed: tanpa empat signing secrets tidak ada tag/release yang diterbitkan dan tidak ada fallback debug; asset rilis selalu `Warkop Muse <versi> signed.APK` + `.sha256`.
+- Tag dan Release dibuat otomatis dari push branch `build-apk`; auto-update aktif setelah Release latest bertanda tangan persisten pertama terbit.
 
 ## Struktur proyek
 
@@ -167,14 +182,14 @@ Tanpa keempat secrets itu, workflow **gagal dan tidak menerbitkan release apa pu
 │       └── res/                         # logo, splash, tema, ikon
 ├── .github/workflows/
 │   ├── build-apk.yml                    # build APK debug di branch build-apk
-│   └── release-warkop-muse.yml          # auto-release saat tag v*
+│   └── release-warkop-muse.yml          # auto tag + auto-release dari push build-apk
 └── assets/                              # aset promosi
 ```
 
 ## Privasi dan keamanan
 
 - Chat Ruang Ngopi tersimpan lokal di perangkat; tidak ada server ruang bersama pihak ketiga.
-- Backup lokal tidak mengekspor password, cookie, token, atau sesi login.
+- Backup lokal tidak mengekspor password, cookie, token, atau sesi login. Backup terenkripsi dilindungi passphrase yang tidak disimpan aplikasi; laporan diagnostik hanya berisi hitungan status, bukan label akun/nama grup/isi chat.
 - Izin kamera/mikrofon WebView hanya untuk origin `muse.ai`.
 - Keystore dan password signing tidak disimpan di repo; rilis otomatis memakai GitHub Secrets.
 - Aplikasi ini adalah klien WebView tidak resmi untuk muse.ai dan tidak berafiliasi dengan Meta.

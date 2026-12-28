@@ -60,6 +60,9 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
 import com.museai.container.ui.AccountFilter
 import com.museai.container.ui.AccountStatus
+import com.museai.container.ui.BackupRestorePreview
+import com.museai.container.ui.BackupSchedule
+import com.museai.container.ui.SmartRamMode
 import com.museai.container.ui.AccountSwitcherScreen
 import com.museai.container.ui.AddAccountSheet
 import com.museai.container.ui.CardSoundEffects
@@ -83,6 +86,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
+import java.security.SecureRandom
+import java.text.SimpleDateFormat
+import java.util.Base64
+import java.util.Date
+import java.util.Locale
+import javax.crypto.Cipher
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
 
 
 class MainActivity : ComponentActivity() {
@@ -151,7 +164,23 @@ class MainActivity : ComponentActivity() {
     private val exportBackupLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
-        if (uri != null) writeTextToUri(uri, buildBackupJson(), "Backup Warkop Muse tersimpan")
+        if (uri != null) {
+            val payload = runCatching { buildBackupExportText() }
+            payload.onSuccess { text ->
+                writeTextToUri(uri, text, "Backup Warkop Muse tersimpan") {
+                    lastBackupEpochMs = System.currentTimeMillis()
+                    getSharedPreferences("muse_app_prefs", MODE_PRIVATE).edit()
+                        .putLong("last_backup_epoch_ms", lastBackupEpochMs)
+                        .apply()
+                }
+            }.onFailure {
+                Toast.makeText(
+                    this,
+                    it.localizedMessage ?: "Gagal membuat backup terenkripsi",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
     }
 
     private val exportChatLauncher = registerForActivityResult(
@@ -213,6 +242,20 @@ class MainActivity : ComponentActivity() {
     private var sleepDelaySeconds by mutableIntStateOf(45)
     private var isAppForeground = false
 
+    // 1.8.0 health + backup UI state. Passphrases live only in memory and
+    // are never persisted, logged, or included in diagnostics.
+    private var rendererDeadAccountIds by mutableStateOf<Set<String>>(emptySet())
+    private var backupEncryptionEnabled by mutableStateOf(false)
+    private var backupPassphrase by mutableStateOf("")
+    private var backupSchedule by mutableStateOf(BackupSchedule.OFF)
+    private var lastBackupEpochMs by mutableStateOf(0L)
+    private var restorePreview by mutableStateOf<BackupRestorePreview?>(null)
+    private var restoreNeedsPassphrase by mutableStateOf(false)
+    private var restorePassphrase by mutableStateOf("")
+    private var pendingRestoreRoot: JSONObject? = null
+    private var pendingRestoreEncrypted: Boolean = false
+    private var pendingEncryptedBackupText: String? = null
+
     // Splash state lives on the Activity, not inside composition. A plain
     // `mutableStateOf` created in setContent without remember is recreated
     // on every recomposition, which can resurrect the splash forever when
@@ -259,7 +302,7 @@ class MainActivity : ComponentActivity() {
             onAccountIdle = { accountId -> scheduleAccountSleep(accountId) },
             onAgentReply = { member, replyText ->
                 if (member.account.id in groupRoom.callMemberIds) {
-                    voiceCallManager.speak(replyText)
+                    voiceCallManager.speak(member.account.id, replyText)
                 }
                 val viewingGroup = isAppForeground &&
                     activeAccountId == null &&
@@ -299,6 +342,12 @@ class MainActivity : ComponentActivity() {
             maxWarmWebViews = appPrefs.getInt("max_warm_webviews", 3).coerceIn(1, 4)
             sleepDelaySeconds = appPrefs.getInt("sleep_delay_seconds", 45)
                 .takeIf { it in setOf(15, 45, 120, 300) } ?: 45
+            backupEncryptionEnabled =
+                appPrefs.getBoolean("backup_encryption_enabled", false)
+            backupSchedule = BackupSchedule.fromName(
+                appPrefs.getString("backup_schedule", BackupSchedule.OFF.name)
+            )
+            lastBackupEpochMs = appPrefs.getLong("last_backup_epoch_ms", 0L)
         }.onFailure {
             Log.w(TAG, "App preferences could not be loaded; using defaults", it)
             startupWarningMessage = "Pengaturan lama tidak terbaca. Warkop Muse dibuka dengan pengaturan aman."
@@ -395,7 +444,11 @@ class MainActivity : ComponentActivity() {
                                 room = groupRoom,
                                 warmAccountIds = warmAccountIds,
                                 onOpenAccount = ::openAccount,
-                                onWakeAccount = ::warmGroupRoomAgent
+                                onWakeAccount = ::warmGroupRoomAgent,
+                                onWakeGroup = {
+                                    refreshGroupRoom()
+                                    groupRoom.wakeActiveGroup()
+                                }
                             )
                         },
                         selectedHomeTab = selectedHomeTab,
@@ -501,7 +554,21 @@ class MainActivity : ComponentActivity() {
                         },
                         onClearWebViewCache = { clearWebViewCache() },
                         onExportBackup = {
-                            exportBackupLauncher.launch("warkop-muse-backup.json")
+                            if (backupEncryptionEnabled && backupPassphrase.length < 8) {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "Isi passphrase backup minimal 8 karakter dulu di Pengaturan.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            } else {
+                                exportBackupLauncher.launch(
+                                    if (backupEncryptionEnabled) {
+                                        "warkop-muse-backup-terenkripsi.json"
+                                    } else {
+                                        "warkop-muse-backup.json"
+                                    }
+                                )
+                            }
                         },
                         onImportBackup = {
                             importBackupLauncher.launch(arrayOf("application/json", "text/plain"))
@@ -510,7 +577,61 @@ class MainActivity : ComponentActivity() {
                             exportChatLauncher.launch("ruang-ngopi-warkop-muse.txt")
                         },
                         diagnosticsText = buildDiagnosticsText(),
-                        onCopyDiagnostics = { copyDiagnostics() }
+                        onCopyDiagnostics = { copyDiagnostics() },
+                        rendererDeadAccountIds = rendererDeadAccountIds,
+                        memberWakeStatuses = groupRoom.memberWakeStatuses,
+                        groupMemberIds = groupRoom.members
+                            .map { it.account.id }
+                            .toSet(),
+                        activeDispatchAccountIds = groupRoom.activeDispatchAccountIds,
+                        onWakeGroup = {
+                            refreshGroupRoom()
+                            groupRoom.wakeActiveGroup()
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Membangunkan semua anggota grup aktif...",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        onWakeAccount = { target ->
+                            if (groupRoom.members.any { it.account.id == target.id }) {
+                                warmGroupRoomAgent(target)
+                            } else {
+                                openAccount(target)
+                            }
+                        },
+                        backupEncryptionEnabled = backupEncryptionEnabled,
+                        onToggleBackupEncryption = { enabled ->
+                            backupEncryptionEnabled = enabled
+                            if (!enabled) backupPassphrase = ""
+                            getSharedPreferences("muse_app_prefs", MODE_PRIVATE)
+                                .edit()
+                                .putBoolean("backup_encryption_enabled", enabled)
+                                .apply()
+                        },
+                        backupPassphrase = backupPassphrase,
+                        onBackupPassphraseChange = { backupPassphrase = it },
+                        backupSchedule = backupSchedule,
+                        onBackupScheduleChange = { schedule ->
+                            backupSchedule = schedule
+                            getSharedPreferences("muse_app_prefs", MODE_PRIVATE)
+                                .edit()
+                                .putString("backup_schedule", schedule.name)
+                                .apply()
+                        },
+                        lastBackupText = if (lastBackupEpochMs > 0L) {
+                            "Backup terakhir: ${formatBackupTime(lastBackupEpochMs)}"
+                        } else {
+                            "Belum ada backup tercatat dari aplikasi ini."
+                        },
+                        nextBackupText = nextBackupReminderText(),
+                        restorePreview = restorePreview,
+                        onConfirmRestore = { confirmPendingRestore() },
+                        onCancelRestore = { cancelPendingRestore() },
+                        restoreNeedsPassphrase = restoreNeedsPassphrase,
+                        restorePassphrase = restorePassphrase,
+                        onRestorePassphraseChange = { restorePassphrase = it },
+                        onSubmitRestorePassphrase = { submitRestorePassphrase() }
                     )
 
                     if (showAddSheet) {
@@ -572,6 +693,8 @@ class MainActivity : ComponentActivity() {
                                     ).show()
                                 },
                                 onRendererGone = {
+                                    rendererDeadAccountIds =
+                                        rendererDeadAccountIds + account.id
                                     warmAccountIds = webViewManager.warmAccountIds
                                     if (activeAccountId == account.id) {
                                         webViewRenderEpoch++
@@ -659,6 +782,14 @@ class MainActivity : ComponentActivity() {
                 startupWarningMessage = null
             }
             requestNotificationPermissionIfNeeded()
+            if (backupScheduleDue()) {
+                Toast.makeText(
+                    this@MainActivity,
+                    "Backup ${backupSchedule.label.lowercase(Locale.ROOT)} sudah waktunya. " +
+                        "Buka Pengaturan → Backup Lokal → Ekspor.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
             if (autoUpdateEnabled) {
                 checkForAppUpdate(manual = false)
             }
@@ -705,6 +836,8 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         isAppForeground = true
+        webViewManager.isAppInForeground = true
+        webViewManager.applySmartRamLimit(this)
         val currentId = activeAccountId
         webViewManager.resumeAllWarmWebViews()
         if (groupRoom.activeDispatchAccountIds.isNotEmpty()) {
@@ -728,11 +861,21 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         isAppForeground = false
+        webViewManager.isAppInForeground = false
+        voiceCallManager.handleAppBackground()
         flushActiveSessionDuration()
         webViewManager.flushAllCookies()
         // Keep active Muse Space dispatch WebViews running across brief minimizes
         webViewManager.pauseAllWebViews(exceptIds = groupRoom.activeDispatchAccountIds)
         super.onPause()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (::webViewManager.isInitialized) {
+            webViewManager.onTrimMemory(level)
+            warmAccountIds = webViewManager.warmAccountIds
+        }
     }
 
     private fun refreshWebViewProtection() {
@@ -816,7 +959,11 @@ class MainActivity : ComponentActivity() {
                             else -> "Gagal • ketuk Bangunkan"
                         }
                     )
-                    if (ready) webViewManager.resetUnreadBaseline(member.account.id)
+                    if (ready) {
+                        rendererDeadAccountIds =
+                            rendererDeadAccountIds - member.account.id
+                        webViewManager.resetUnreadBaseline(member.account.id)
+                    }
                 }
                 warmAccountIds = webViewManager.warmAccountIds
                 refreshWebViewProtection()
@@ -844,7 +991,10 @@ class MainActivity : ComponentActivity() {
                 account.id,
                 if (ready) "Siap" else "Gagal • ketuk Bangunkan"
             )
-            if (ready) webViewManager.resetUnreadBaseline(member.account.id)
+            if (ready) {
+                rendererDeadAccountIds = rendererDeadAccountIds - member.account.id
+                webViewManager.resetUnreadBaseline(member.account.id)
+            }
             warmAccountIds = webViewManager.warmAccountIds
             refreshWebViewProtection()
         }
@@ -889,6 +1039,7 @@ class MainActivity : ComponentActivity() {
             },
             onUsageSyncFailed = {},
             onRendererGone = {
+                rendererDeadAccountIds = rendererDeadAccountIds + account.id
                 warmAccountIds = webViewManager.warmAccountIds
             },
             onShowFileChooser = ::launchFileChooser,
@@ -1019,6 +1170,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openAccount(account: MuseAccount) {
+        rendererDeadAccountIds = rendererDeadAccountIds - account.id
         cancelAccountSleep(account.id)
         if (activeAccountId != null && activeAccountId != account.id) {
             flushActiveSessionDuration()
@@ -1278,11 +1430,18 @@ class MainActivity : ComponentActivity() {
                 put("backgroundMonitorEnabled", backgroundMonitorEnabled)
                 put("maxWarmWebViews", maxWarmWebViews)
                 put("sleepDelaySeconds", sleepDelaySeconds)
+                put("backupEncryptionEnabled", backupEncryptionEnabled)
+                put("backupSchedule", backupSchedule.name)
             })
         }.toString(2)
     }
 
-    private fun writeTextToUri(uri: Uri, text: String, successMessage: String) {
+    private fun writeTextToUri(
+        uri: Uri,
+        text: String,
+        successMessage: String,
+        onSuccess: () -> Unit = {}
+    ) {
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -1292,10 +1451,278 @@ class MainActivity : ComponentActivity() {
                 }
             }
             result.onSuccess {
+                onSuccess()
                 Toast.makeText(this@MainActivity, successMessage, Toast.LENGTH_LONG).show()
             }.onFailure {
                 Toast.makeText(this@MainActivity, "Gagal menyimpan file", Toast.LENGTH_LONG).show()
             }
+        }
+    }
+
+    // ---- 1.8.0 encrypted / scheduled backup + safe restore ----
+
+    private fun buildBackupExportText(): String {
+        val plain = buildBackupJson()
+        if (!backupEncryptionEnabled) return plain
+        require(backupPassphrase.length >= 8) {
+            "Passphrase backup minimal 8 karakter"
+        }
+        return encryptBackupText(plain, backupPassphrase)
+    }
+
+    private fun deriveBackupKey(
+        passphrase: String,
+        salt: ByteArray,
+        iterations: Int
+    ): SecretKeySpec {
+        val spec = PBEKeySpec(passphrase.toCharArray(), salt, iterations, 256)
+        val keyBytes = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            .generateSecret(spec).encoded
+        spec.clearPassword()
+        return SecretKeySpec(keyBytes, "AES")
+    }
+
+    private fun encryptBackupText(plain: String, passphrase: String): String {
+        val random = SecureRandom()
+        val salt = ByteArray(16).also { random.nextBytes(it) }
+        val iv = ByteArray(12).also { random.nextBytes(it) }
+        val iterations = 120_000
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(
+            Cipher.ENCRYPT_MODE,
+            deriveBackupKey(passphrase, salt, iterations),
+            GCMParameterSpec(128, iv)
+        )
+        val cipherBytes = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+        val encoder = Base64.getEncoder()
+        return JSONObject().apply {
+            put("format", "warkop-muse-backup-encrypted")
+            put("formatVersion", 1)
+            put("appVersion", installedVersion)
+            put("exportedAtEpochMs", System.currentTimeMillis())
+            put("kdf", "PBKDF2WithHmacSHA256")
+            put("iterations", iterations)
+            put("salt", encoder.encodeToString(salt))
+            put("iv", encoder.encodeToString(iv))
+            put("ciphertext", encoder.encodeToString(cipherBytes))
+        }.toString(2)
+    }
+
+    private fun decryptBackupText(envelope: JSONObject, passphrase: String): String {
+        require(envelope.optString("format") == "warkop-muse-backup-encrypted") {
+            "Bukan backup terenkripsi Warkop Muse"
+        }
+        val decoder = Base64.getDecoder()
+        val salt = decoder.decode(envelope.getString("salt"))
+        val iv = decoder.decode(envelope.getString("iv"))
+        val cipherBytes = decoder.decode(envelope.getString("ciphertext"))
+        val iterations = envelope.optInt("iterations", 120_000)
+            .coerceIn(10_000, 1_000_000)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(
+            Cipher.DECRYPT_MODE,
+            deriveBackupKey(passphrase, salt, iterations),
+            GCMParameterSpec(128, iv)
+        )
+        return String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
+    }
+
+    private fun formatBackupTime(epochMs: Long): String =
+        SimpleDateFormat("d MMM yyyy HH:mm", Locale("id", "ID"))
+            .format(Date(epochMs))
+
+    private fun nextBackupReminderText(): String {
+        if (backupSchedule == BackupSchedule.OFF) {
+            return "Backup terjadwal mati."
+        }
+        if (lastBackupEpochMs <= 0L) {
+            return "Backup ${backupSchedule.label.lowercase(Locale.ROOT)} aktif: " +
+                "ekspor pertama disarankan sekarang."
+        }
+        val dueAt = lastBackupEpochMs + backupSchedule.intervalMs
+        return if (System.currentTimeMillis() >= dueAt) {
+            "Backup ${backupSchedule.label.lowercase(Locale.ROOT)} sudah waktunya: " +
+                "ketuk Ekspor untuk membuat backup baru."
+        } else {
+            "Pengingat backup berikutnya: ${formatBackupTime(dueAt)} " +
+                "(saat aplikasi dibuka)."
+        }
+    }
+
+    private fun backupScheduleDue(): Boolean =
+        backupSchedule != BackupSchedule.OFF &&
+            (lastBackupEpochMs <= 0L ||
+                System.currentTimeMillis() >=
+                lastBackupEpochMs + backupSchedule.intervalMs)
+
+    private fun buildRestorePreview(
+        root: JSONObject,
+        encrypted: Boolean
+    ): BackupRestorePreview {
+        val group = root.optJSONObject("group")
+        var messageCount = group?.optJSONArray("messages")?.length() ?: 0
+        var groupCount = 0
+        val groups = group?.optJSONArray("groups")
+        if (groups != null) {
+            groupCount = groups.length()
+            // Per-group messages supersede the legacy top-level copy.
+            var groupedMessages = 0
+            for (i in 0 until groups.length()) {
+                groupedMessages += groups.optJSONObject(i)
+                    ?.optJSONArray("messages")?.length() ?: 0
+            }
+            if (groupedMessages > 0) messageCount = groupedMessages
+        } else if (group != null) {
+            groupCount = 1
+        }
+        val exportedAt = root.optLong("exportedAtEpochMs", 0L)
+        return BackupRestorePreview(
+            accountCount = root.optJSONArray("accounts")?.length() ?: 0,
+            groupCount = groupCount,
+            messageCount = messageCount,
+            appVersion = root.optString("appVersion", ""),
+            exportedAtText = if (exportedAt > 0L) {
+                formatBackupTime(exportedAt)
+            } else {
+                ""
+            },
+            encrypted = encrypted
+        )
+    }
+
+    private fun stagePendingRestore(root: JSONObject, encrypted: Boolean) {
+        if (root.optString("format") != "warkop-muse-backup") {
+            Toast.makeText(
+                this,
+                "File ini bukan backup Warkop Muse",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        pendingRestoreRoot = root
+        pendingRestoreEncrypted = encrypted
+        restorePreview = buildRestorePreview(root, encrypted)
+        // The preview dialog lives in Settings; make sure it is visible.
+        activeAccountId = null
+        selectedHomeTab = HomeTab.SETTINGS
+    }
+
+    private fun cancelPendingRestore() {
+        pendingRestoreRoot = null
+        pendingEncryptedBackupText = null
+        pendingRestoreEncrypted = false
+        restorePreview = null
+        restoreNeedsPassphrase = false
+        restorePassphrase = ""
+    }
+
+    private fun submitRestorePassphrase() {
+        val encryptedText = pendingEncryptedBackupText ?: run {
+            cancelPendingRestore()
+            return
+        }
+        val passphrase = restorePassphrase
+        lifecycleScope.launch {
+            val plain = withContext(Dispatchers.IO) {
+                runCatching {
+                    decryptBackupText(JSONObject(encryptedText), passphrase)
+                }
+            }
+            plain.onSuccess { text ->
+                val root = runCatching { JSONObject(text) }.getOrNull()
+                restoreNeedsPassphrase = false
+                restorePassphrase = ""
+                pendingEncryptedBackupText = null
+                if (root == null) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Isi backup terenkripsi tidak valid",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    stagePendingRestore(root, encrypted = true)
+                }
+            }.onFailure {
+                // Wrong passphrase / tampered file: keep the dialog open.
+                Toast.makeText(
+                    this@MainActivity,
+                    "Passphrase salah atau file backup rusak",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun confirmPendingRestore() {
+        val root = pendingRestoreRoot ?: run {
+            cancelPendingRestore()
+            return
+        }
+        val wasEncrypted = pendingRestoreEncrypted
+        cancelPendingRestore()
+        applyBackupRestore(root, wasEncrypted)
+    }
+
+    private fun applyBackupRestore(root: JSONObject, wasEncrypted: Boolean) {
+        lifecycleScope.launch {
+            root.optJSONArray("accounts")?.let { array ->
+                accounts = accountRepository.importConfigJson(array, accounts)
+                accountRepository.saveAccounts(accounts)
+            }
+            root.optJSONObject("settings")?.let { settings ->
+                themeMode = ThemeMode.entries.firstOrNull {
+                    it.name == settings.optString("themeMode", themeMode.name)
+                } ?: themeMode
+                autoUpdateEnabled = settings.optBoolean("autoUpdateEnabled", autoUpdateEnabled)
+                cardSoundEnabled = settings.optBoolean("cardSoundEnabled", cardSoundEnabled)
+                CardSoundEffects.enabled = cardSoundEnabled
+                backgroundMonitorEnabled = settings.optBoolean(
+                    "backgroundMonitorEnabled",
+                    backgroundMonitorEnabled
+                )
+                maxWarmWebViews = settings.optInt("maxWarmWebViews", maxWarmWebViews).coerceIn(1, 4)
+                webViewManager.maxWarmWebViews = maxWarmWebViews
+                sleepDelaySeconds = settings.optInt("sleepDelaySeconds", sleepDelaySeconds)
+                    .takeIf { it in setOf(15, 45, 120, 300) } ?: sleepDelaySeconds
+                backupEncryptionEnabled = settings.optBoolean(
+                    "backupEncryptionEnabled",
+                    backupEncryptionEnabled
+                )
+                backupSchedule = BackupSchedule.fromName(
+                    settings.optString("backupSchedule", backupSchedule.name)
+                )
+                getSharedPreferences("muse_app_prefs", MODE_PRIVATE).edit()
+                    .putString("theme_mode", themeMode.name)
+                    .putBoolean("auto_update_enabled", autoUpdateEnabled)
+                    .putBoolean("card_sound_enabled", cardSoundEnabled)
+                    .putBoolean("bg_monitor_enabled", backgroundMonitorEnabled)
+                    .putInt("max_warm_webviews", maxWarmWebViews)
+                    .putInt("sleep_delay_seconds", sleepDelaySeconds)
+                    .putBoolean("backup_encryption_enabled", backupEncryptionEnabled)
+                    .putString("backup_schedule", backupSchedule.name)
+                    .apply()
+            }
+            val group = root.optJSONObject("group")
+            if (group != null) {
+                groupRoom.importBackupJson(group) { result ->
+                    result.onSuccess { added ->
+                        refreshGroupRoom()
+                        groupRoom.wakeActiveGroup()
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Backup diimpor • $added pesan grup baru" +
+                                if (wasEncrypted) " • dari file terenkripsi" else "",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }.onFailure {
+                        Toast.makeText(this@MainActivity, "Konfigurasi diimpor, chat grup gagal diimpor", Toast.LENGTH_LONG).show()
+                    }
+                }
+            } else {
+                refreshGroupRoom()
+                Toast.makeText(this@MainActivity, "Backup konfigurasi diimpor", Toast.LENGTH_LONG).show()
+            }
+            warmAccountIds = webViewManager.warmAccountIds
         }
     }
 
@@ -1317,58 +1744,21 @@ class MainActivity : ComponentActivity() {
                 Toast.makeText(this@MainActivity, "Format backup tidak valid", Toast.LENGTH_LONG).show()
                 return@launch
             }
-            if (root.optString("format") != "warkop-muse-backup") {
-                Toast.makeText(this@MainActivity, "File ini bukan backup Warkop Muse", Toast.LENGTH_LONG).show()
-                return@launch
-            }
-            root.optJSONArray("accounts")?.let { array ->
-                accounts = accountRepository.importConfigJson(array, accounts)
-                accountRepository.saveAccounts(accounts)
-            }
-            root.optJSONObject("settings")?.let { settings ->
-                themeMode = ThemeMode.entries.firstOrNull {
-                    it.name == settings.optString("themeMode", themeMode.name)
-                } ?: themeMode
-                autoUpdateEnabled = settings.optBoolean("autoUpdateEnabled", autoUpdateEnabled)
-                cardSoundEnabled = settings.optBoolean("cardSoundEnabled", cardSoundEnabled)
-                CardSoundEffects.enabled = cardSoundEnabled
-                backgroundMonitorEnabled = settings.optBoolean(
-                    "backgroundMonitorEnabled",
-                    backgroundMonitorEnabled
-                )
-                maxWarmWebViews = settings.optInt("maxWarmWebViews", maxWarmWebViews).coerceIn(1, 4)
-                webViewManager.maxWarmWebViews = maxWarmWebViews
-                sleepDelaySeconds = settings.optInt("sleepDelaySeconds", sleepDelaySeconds)
-                    .takeIf { it in setOf(15, 45, 120, 300) } ?: sleepDelaySeconds
-                getSharedPreferences("muse_app_prefs", MODE_PRIVATE).edit()
-                    .putString("theme_mode", themeMode.name)
-                    .putBoolean("auto_update_enabled", autoUpdateEnabled)
-                    .putBoolean("card_sound_enabled", cardSoundEnabled)
-                    .putBoolean("bg_monitor_enabled", backgroundMonitorEnabled)
-                    .putInt("max_warm_webviews", maxWarmWebViews)
-                    .putInt("sleep_delay_seconds", sleepDelaySeconds)
-                    .apply()
-            }
-            val group = root.optJSONObject("group")
-            if (group != null) {
-                groupRoom.importBackupJson(group) { result ->
-                    result.onSuccess { added ->
-                        refreshGroupRoom()
-                        groupRoom.wakeActiveGroup()
-                        Toast.makeText(
-                            this@MainActivity,
-                            "Backup diimpor • $added pesan grup baru",
-                            Toast.LENGTH_LONG
-                        ).show()
-                    }.onFailure {
-                        Toast.makeText(this@MainActivity, "Konfigurasi diimpor, chat grup gagal diimpor", Toast.LENGTH_LONG).show()
-                    }
+            when (root.optString("format")) {
+                "warkop-muse-backup-encrypted" -> {
+                    pendingEncryptedBackupText = raw
+                    restorePassphrase = ""
+                    restoreNeedsPassphrase = true
+                    activeAccountId = null
+                    selectedHomeTab = HomeTab.SETTINGS
                 }
-            } else {
-                refreshGroupRoom()
-                Toast.makeText(this@MainActivity, "Backup konfigurasi diimpor", Toast.LENGTH_LONG).show()
+                "warkop-muse-backup" -> stagePendingRestore(root, encrypted = false)
+                else -> Toast.makeText(
+                    this@MainActivity,
+                    "File ini bukan backup Warkop Muse",
+                    Toast.LENGTH_LONG
+                ).show()
             }
-            warmAccountIds = webViewManager.warmAccountIds
         }
     }
 
@@ -1396,7 +1786,40 @@ class MainActivity : ComponentActivity() {
             appendLine("WebView: ${telemetry.webViewVersion}")
             appendLine("Multi-profile: ${if (webViewManager.isMultiProfileSupported) "didukung" else "tidak didukung"}")
             appendLine("Akun: ${accounts.size} • WebView hangat: ${webViewManager.warmCount}/$maxWarmWebViews")
-            appendLine("Grup aktif: ${groupRoom.config.safeRoomDisplayName} • ${groupRoom.members.size} anggota • ${groupRoom.groups.size} grup")
+            // Counts only: no account labels, group names, or login data.
+            val readyCount = accounts.count {
+                it.id in warmAccountIds && it.id !in rendererDeadAccountIds
+            }
+            val notLoggedCount = accounts.count {
+                it.sessionExpired || it.id !in cookieAccountIds
+            }
+            val sleepingCount = accounts.count {
+                it.id !in warmAccountIds &&
+                    it.id !in rendererDeadAccountIds &&
+                    !it.sessionExpired &&
+                    it.id in cookieAccountIds
+            }
+            appendLine(
+                "Kesehatan akun: siap $readyCount • tidur $sleepingCount • " +
+                    "belum login $notLoggedCount • " +
+                    "renderer mati ${rendererDeadAccountIds.size}"
+            )
+            appendLine(
+                "RAM HP: ${telemetry.deviceRamPercent}% • " +
+                    "mode ${SmartRamMode.matching(maxWarmWebViews, sleepDelaySeconds)?.label ?: "manual"} • " +
+                    "tidur otomatis ${sleepDelaySeconds}d"
+            )
+            appendLine(
+                "Grup: ${groupRoom.groups.size} grup • " +
+                    "${groupRoom.members.size} anggota grup aktif • " +
+                    "${groupRoom.activeDispatchAccountIds.size} tugas berjalan • " +
+                    "${groupRoom.callMemberIds.size} di call"
+            )
+            appendLine(
+                "Backup: enkripsi ${if (backupEncryptionEnabled) "aktif" else "mati"} • " +
+                    "jadwal ${backupSchedule.label} • " +
+                    "terakhir ${if (lastBackupEpochMs > 0L) formatBackupTime(lastBackupEpochMs) else "belum tercatat"}"
+            )
             appendLine("Data profil: ${formatBytesForDiagnostics(telemetry.profileStorageBytes)}")
             appendLine("Ruang bebas: ${"%.1f".format(telemetry.deviceFreeGb)} GB")
             appendLine("Splash: ${if (showWarkopSplash) "masih tampil" else "sudah hilang"} • batas ${SPLASH_HARD_TIMEOUT_MS} ms")

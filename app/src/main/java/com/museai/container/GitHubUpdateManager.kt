@@ -23,6 +23,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 @Immutable
 data class AppUpdateInfo(
@@ -64,7 +65,11 @@ sealed interface UpdateCheckResult {
  *   baru dari yang terpasang, versionName sama dengan tag, dan sertifikat
  *   signer sama persis dengan aplikasi terpasang.
  * - Unduhan bisa dibatalkan; file parsial (.part) selalu dihapus dan cache
- *   lama tidak pernah dipasang tanpa verifikasi ulang.
+ *   lama tidak pernah dipasang tanpa verifikasi ulang. Pembatalan coroutine
+ *   pemanggil juga memutus koneksi HTTP yang sedang memblokir (bukan hanya
+ *   berhenti di potongan berikutnya), dan unduhan bersifat single-flight:
+ *   panggilan kedua selagi satu unduhan berjalan ditolak, bukan berlomba
+ *   menulis file .part yang sama.
  */
 object GitHubUpdateManager {
     private const val REPO_OWNER = "Cerminsiji"
@@ -85,6 +90,11 @@ object GitHubUpdateManager {
     private const val MAX_REDIRECTS = 5
     private const val MAX_API_BODY_BYTES = 2 * 1024 * 1024
     private const val MAX_SHA256_BODY_BYTES = 8 * 1024
+
+    /** True selagi satu unduhan update berjalan (single-flight). */
+    private val downloadInFlight = AtomicBoolean(false)
+
+    fun isDownloadInProgress(): Boolean = downloadInFlight.get()
 
     private val TAG_REGEX = Regex("""^v(\d+(?:\.\d+)+)$""")
     private val SHA256_REGEX = Regex("""^[0-9a-fA-F]{64}$""")
@@ -218,11 +228,23 @@ object GitHubUpdateManager {
                 setRequestProperty("Accept", accept)
                 setRequestProperty("User-Agent", userAgent)
             }
+            // Blokir di responseCode()/read() tidak berhenti hanya karena
+            // coroutine dibatalkan; putus koneksinya agar pembatalan
+            // benar-benar menghentikan unduhan saat itu juga.
+            val cancelHandle = currentCoroutineContext()[
+                kotlinx.coroutines.Job
+            ]?.invokeOnCancellation { runCatching { conn.disconnect() } }
             val code = try {
                 conn.responseCode
             } catch (e: Exception) {
                 conn.disconnect()
+                // Disconnect akibat pembatalan muncul sebagai IOException;
+                // kembalikan sebagai CancellationException agar pemanggil
+                // tidak menganggapnya kegagalan unduhan biasa.
+                currentCoroutineContext().ensureActive()
                 throw e
+            } finally {
+                cancelHandle?.dispose()
             }
             if (code !in REDIRECT_CODES) return conn
 
@@ -244,6 +266,10 @@ object GitHubUpdateManager {
         maxBytes: Int,
         what: String
     ): ByteArray {
+        val cancelHandle = currentCoroutineContext()[
+            kotlinx.coroutines.Job
+        ]?.invokeOnCancellation { runCatching { conn.disconnect() } }
+        try {
         conn.inputStream.use { input ->
             val out = ByteArrayOutputStream()
             val buffer = ByteArray(16 * 1024)
@@ -255,6 +281,12 @@ object GitHubUpdateManager {
                 out.write(buffer, 0, read)
             }
             return out.toByteArray()
+        }
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            throw e
+        } finally {
+            cancelHandle?.dispose()
         }
     }
 
@@ -413,6 +445,25 @@ object GitHubUpdateManager {
         info: AppUpdateInfo,
         onProgress: (Int) -> Unit
     ): Result<File> {
+        if (!downloadInFlight.compareAndSet(false, true)) {
+            return Result.failure(
+                IllegalStateException(
+                    "Unduhan update lain sedang berjalan; tunggu selesai atau batalkan dulu"
+                )
+            )
+        }
+        try {
+            return downloadApkSingleFlight(context, info, onProgress)
+        } finally {
+            downloadInFlight.set(false)
+        }
+    }
+
+    private suspend fun downloadApkSingleFlight(
+        context: Context,
+        info: AppUpdateInfo,
+        onProgress: (Int) -> Unit
+    ): Result<File> {
         val expectedAssetName = "Warkop Muse ${info.latestVersion} signed.APK"
         if (info.assetName.isNotEmpty() && info.assetName != expectedAssetName) {
             return Result.failure(
@@ -434,6 +485,9 @@ object GitHubUpdateManager {
                 downloadToPartFile(info, partFile, onProgress)
                 verifyDownloadedApk(context, partFile, info, expectedSha256)
 
+                // Jangan promosikan .part menjadi file final bila pemanggil
+                // sudah membatalkan selagi verifikasi berjalan.
+                currentCoroutineContext().ensureActive()
                 if (!partFile.renameTo(finalFile)) {
                     error("Gagal menyiapkan file APK hasil unduhan")
                 }
@@ -519,6 +573,10 @@ object GitHubUpdateManager {
             }
             var downloaded = 0L
             var lastPct = -1
+            val cancelHandle = currentCoroutineContext()[
+                kotlinx.coroutines.Job
+            ]?.invokeOnCancellation { runCatching { conn.disconnect() } }
+            try {
             conn.inputStream.use { input ->
                 FileOutputStream(partFile).use { output ->
                     val buffer = ByteArray(16 * 1024)
@@ -543,6 +601,12 @@ object GitHubUpdateManager {
                         }
                     }
                 }
+            }
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                throw e
+            } finally {
+                cancelHandle?.dispose()
             }
         } finally {
             conn.disconnect()

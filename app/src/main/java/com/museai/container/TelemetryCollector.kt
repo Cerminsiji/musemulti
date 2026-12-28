@@ -16,7 +16,22 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-class TelemetryCollector(private val context: Context) {
+class TelemetryCollector(context: Context) {
+    // Application context only: holding an Activity here would leak it for
+    // as long as the collector lives.
+    private val appContext: Context = context.applicationContext
+
+    /** IO-dispatcher variant: storage sizing walks the filesystem. */
+    suspend fun collectLocalSnapshotAsync(
+        multiProfileSupported: Boolean,
+        warmWebViewCount: Int,
+        cookieProfileCount: Int,
+        previous: HomeTelemetry
+    ): HomeTelemetry = withContext(Dispatchers.IO) {
+        collectLocalSnapshot(
+            multiProfileSupported, warmWebViewCount, cookieProfileCount, previous
+        )
+    }
 
     fun collectLocalSnapshot(
         multiProfileSupported: Boolean,
@@ -28,7 +43,7 @@ class TelemetryCollector(private val context: Context) {
         val heapUsedMb = ((runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024)).toInt()
         val heapMaxMb = (runtime.maxMemory() / (1024 * 1024)).toInt().coerceAtLeast(1)
 
-        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val memInfo = ActivityManager.MemoryInfo()
         am?.getMemoryInfo(memInfo)
         val totalRamBytes = memInfo.totalMem.coerceAtLeast(1L)
@@ -44,7 +59,7 @@ class TelemetryCollector(private val context: Context) {
         }.getOrDefault(0f)
 
         val webViewVersion = runCatching {
-            WebViewCompat.getCurrentWebViewPackage(context)?.versionName ?: "System WebView"
+            WebViewCompat.getCurrentWebViewPackage(appContext)?.versionName ?: "System WebView"
         }.getOrDefault("System WebView")
 
         return previous.copy(
@@ -116,24 +131,48 @@ class TelemetryCollector(private val context: Context) {
     }
 
     private fun calculateAppWebDataSize(): Long {
-        val dataDir = context.applicationInfo.dataDir?.let(::File)
+        val dataDir = appContext.applicationInfo.dataDir?.let(::File)
         val webViewDirs = dataDir
             ?.listFiles()
             ?.filter { it.isDirectory && it.name.startsWith("app_webview") }
             .orEmpty()
-        val candidates = webViewDirs + listOf(context.cacheDir, context.filesDir)
-        return candidates.sumOf { dirSize(it) }
+        val candidates = webViewDirs + listOf(appContext.cacheDir, appContext.filesDir)
+        // Shared visited-set: overlapping candidates (cache/files inside
+        // the data dir) are never double-counted.
+        val visited = mutableSetOf<String>()
+        val budget = intArrayOf(MAX_STORAGE_SCAN_ENTRIES)
+        return candidates.sumOf { dirSize(it, visited, budget, depth = 0) }
     }
 
-    private fun dirSize(file: File): Long {
+    /**
+     * Bounded recursive sizing: depth/entry caps and canonical-path
+     * visited set, so symlink cycles or huge profile trees cannot hang
+     * telemetry. The result is an estimate once a cap is hit.
+     */
+    private fun dirSize(
+        file: File,
+        visited: MutableSet<String>,
+        budget: IntArray,
+        depth: Int
+    ): Long {
+        if (depth > MAX_STORAGE_SCAN_DEPTH || budget[0] <= 0) return 0L
+        val canonical = runCatching { file.canonicalPath }.getOrNull() ?: return 0L
+        if (!visited.add(canonical)) return 0L
+        budget[0]--
         if (!file.exists()) return 0L
         if (file.isFile) return file.length()
         val children = file.listFiles() ?: return 0L
         var total = 0L
         for (child in children) {
-            total += dirSize(child)
+            if (budget[0] <= 0) break
+            total += dirSize(child, visited, budget, depth + 1)
         }
         return total
+    }
+
+    private companion object {
+        const val MAX_STORAGE_SCAN_DEPTH = 12
+        const val MAX_STORAGE_SCAN_ENTRIES = 20_000
     }
 
     private fun formatNow(): String {

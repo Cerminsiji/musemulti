@@ -182,6 +182,28 @@ fun AccountSwitcherScreen(
     onExportChat: () -> Unit = {},
     diagnosticsText: String = "",
     onCopyDiagnostics: () -> Unit = {},
+    // 1.8.0 health dashboard + backup hooks
+    rendererDeadAccountIds: Set<String> = emptySet(),
+    memberWakeStatuses: Map<String, String> = emptyMap(),
+    groupMemberIds: Set<String> = emptySet(),
+    activeDispatchAccountIds: Set<String> = emptySet(),
+    onWakeGroup: () -> Unit = {},
+    onWakeAccount: (MuseAccount) -> Unit = {},
+    backupEncryptionEnabled: Boolean = false,
+    onToggleBackupEncryption: (Boolean) -> Unit = {},
+    backupPassphrase: String = "",
+    onBackupPassphraseChange: (String) -> Unit = {},
+    backupSchedule: BackupSchedule = BackupSchedule.OFF,
+    onBackupScheduleChange: (BackupSchedule) -> Unit = {},
+    lastBackupText: String = "",
+    nextBackupText: String = "",
+    restorePreview: BackupRestorePreview? = null,
+    onConfirmRestore: () -> Unit = {},
+    onCancelRestore: () -> Unit = {},
+    restoreNeedsPassphrase: Boolean = false,
+    restorePassphrase: String = "",
+    onRestorePassphraseChange: (String) -> Unit = {},
+    onSubmitRestorePassphrase: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var inspectingAccountId by remember { mutableStateOf<String?>(null) }
@@ -233,7 +255,14 @@ fun AccountSwitcherScreen(
                         onSyncAccountQuota = onSyncAccountQuota,
                         onCloseWarmTab = onCloseWarmTab,
                         onCloseAllWarmTabs = onCloseAllWarmTabs,
-                        onResetSession = { resettingAccount = it }
+                        onResetSession = { resettingAccount = it },
+                        rendererDeadAccountIds = rendererDeadAccountIds,
+                        memberWakeStatuses = memberWakeStatuses,
+                        groupMemberIds = groupMemberIds,
+                        activeDispatchAccountIds = activeDispatchAccountIds,
+                        maxWarmWebViews = maxWarmWebViews,
+                        onWakeGroup = onWakeGroup,
+                        onWakeAccount = onWakeAccount
                     )
 
                     HomeTab.GROUP_ROOM -> groupRoomContent()
@@ -265,7 +294,23 @@ fun AccountSwitcherScreen(
                         onImportBackup = onImportBackup,
                         onExportChat = onExportChat,
                         diagnosticsText = diagnosticsText,
-                        onCopyDiagnostics = onCopyDiagnostics
+                        onCopyDiagnostics = onCopyDiagnostics,
+                        deviceRamPercent = telemetry.deviceRamPercent,
+                        backupEncryptionEnabled = backupEncryptionEnabled,
+                        onToggleBackupEncryption = onToggleBackupEncryption,
+                        backupPassphrase = backupPassphrase,
+                        onBackupPassphraseChange = onBackupPassphraseChange,
+                        backupSchedule = backupSchedule,
+                        onBackupScheduleChange = onBackupScheduleChange,
+                        lastBackupText = lastBackupText,
+                        nextBackupText = nextBackupText,
+                        restorePreview = restorePreview,
+                        onConfirmRestore = onConfirmRestore,
+                        onCancelRestore = onCancelRestore,
+                        restoreNeedsPassphrase = restoreNeedsPassphrase,
+                        restorePassphrase = restorePassphrase,
+                        onRestorePassphraseChange = onRestorePassphraseChange,
+                        onSubmitRestorePassphrase = onSubmitRestorePassphrase
                     )
                 }
             }
