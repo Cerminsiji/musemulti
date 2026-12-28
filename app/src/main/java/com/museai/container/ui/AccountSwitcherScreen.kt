@@ -129,6 +129,7 @@ private fun cardGradientColors(accentId: String): Pair<Color, Color> = when (Acc
     AccentPreset.YELLOW -> Color(0xFF3E2723) to Color(0xFF8D6E63)    // Dark roast
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AccountSwitcherScreen(
     accounts: List<MuseAccount>,

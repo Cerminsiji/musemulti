@@ -31,6 +31,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
@@ -161,6 +162,7 @@ internal object RuangNgopiComposerLayout {
         screenWidthDp - 24 - 42 - 42 - 44 - 18
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun GroupRoomPage(
     room: GroupRoom,
