@@ -13,6 +13,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import kotlin.coroutines.resume
 
@@ -59,6 +60,25 @@ internal class SpaceWebViewBridge(
             .awaitAll()
     }
 
+    suspend fun warmAccount(member: RoomMember): Boolean {
+        if (!member.hasSavedCookie) return false
+        return try {
+            val webView = withContext(Dispatchers.Main) {
+                prepareAccountWebView(member.account)
+            } ?: return false
+            pokeWebView(webView)
+            val ready = awaitComposerReady(webView, member.account.label) {}
+            if (ready == ComposerState.READY) {
+                pokeWebView(webView)
+                true
+            } else false
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     suspend fun dispatchTurn(
         member: RoomMember,
         roomName: String,
@@ -82,8 +102,25 @@ internal class SpaceWebViewBridge(
         // Wake Chromium compositor + muse.ai VM/focus immediately in background
         pokeWebView(webView)
 
-        // 1. Wait for muse.ai chat composer to appear
-        val readyState = awaitComposerReady(webView, account.label, onProgress)
+        // 1. Wait for muse.ai chat composer to appear. Slow mobile links can
+        // need far longer than the old ~13s window, especially after the
+        // WebView was evicted while the account slept.
+        var readyState = awaitComposerReady(webView, account.label, onProgress)
+        if (readyState == ComposerState.TIMEOUT) {
+            onProgress("Membangunkan ulang ${account.label}...")
+            withContext(Dispatchers.Main) {
+                runCatching {
+                    if (webView.url.isNullOrBlank() || webView.url == "about:blank") {
+                        webView.loadUrl("https://muse.ai")
+                    } else {
+                        webView.reload()
+                    }
+                }
+            }
+            delay(900L)
+            pokeWebView(webView)
+            readyState = awaitComposerReady(webView, account.label, onProgress)
+        }
         if (readyState == ComposerState.LOGIN_REQUIRED) {
             return Result.failure(
                 IllegalStateException("${account.label} belum login di muse.ai. Buka tab Akun untuk login dulu.")
@@ -119,7 +156,17 @@ internal class SpaceWebViewBridge(
         } else {
             onProgress("Mengirim ke ${account.label}...")
         }
-        val submitted = submitPrompt(webView, prompt, attachments)
+        var submitted = submitPrompt(webView, prompt, attachments)
+        if (!submitted) {
+            // One bounded retry after re-waking the page. submitPrompt only
+            // reports success when the composer clears, so this does not
+            // knowingly double-send a prompt that already went through.
+            onProgress("Mengirim ulang ke ${account.label}...")
+            pokeWebView(webView)
+            if (awaitComposerReady(webView, account.label, onProgress) == ComposerState.READY) {
+                submitted = submitPrompt(webView, prompt, attachments)
+            }
+        }
         if (!submitted) {
             return Result.failure(
                 IllegalStateException("Gagal mengirim pesan ke kotak chat ${account.label}.")
@@ -167,7 +214,7 @@ internal class SpaceWebViewBridge(
         onProgress: (String) -> Unit = {}
     ): ComposerState {
         var loginHits = 0
-        for (attempt in 0 until 52) {
+        for (attempt in 0 until 240) {
             val probe = evalJson(webView, PROBE_COMPOSER_JS)
             if (probe != null) {
                 val hasComposer = probe.optBoolean("hasComposer", false)
@@ -178,17 +225,21 @@ internal class SpaceWebViewBridge(
                 }
                 if (looksLogin) {
                     loginHits++
-                    if (loginHits >= 10) {
+                    if (loginHits >= 16) {
                         return ComposerState.LOGIN_REQUIRED
                     }
                 } else {
                     loginHits = 0
                 }
-                if (attempt == 4 || attempt == 14 || attempt == 28) {
+                if (attempt % 24 == 12) {
                     pokeWebView(webView)
                 }
                 if (attempt == 10) {
                     onProgress("Memuat muse.ai untuk $label...")
+                } else if (attempt == 80) {
+                    onProgress("Jaringan lambat, tetap membangunkan $label...")
+                } else if (attempt == 160) {
+                    onProgress("Menunggu composer $label siap...")
                 }
             }
             delay(250L)
@@ -258,7 +309,7 @@ internal class SpaceWebViewBridge(
         evalJson(webView, PRESS_ENTER_JS)
         delay(320L)
         val finalCheck = evalJson(webView, CHECK_COMPOSER_EMPTY_JS)
-        return finalCheck?.optBoolean("isEmpty", false) == true || nativeClicked
+        return finalCheck?.optBoolean("isEmpty", false) == true
     }
 
     private suspend fun attachFilesToWebView(
@@ -458,7 +509,7 @@ internal class SpaceWebViewBridge(
         val tasks = member.account.scheduledTasks.take(6)
         val senderLabel = fromSender?.takeIf { it.isNotBlank() }
         return buildString {
-            appendLine("[Muse Space #$roomName] Kamu adalah ${member.account.label} (@${member.mention}). Anggota lain: $others.")
+            appendLine("[Ruang Ngopi #$roomName] Kamu adalah ${member.account.label} (@${member.mention}). Anggota lain: $others.")
             if (tasks.isNotEmpty()) {
                 appendLine("Daftar tugas terdeteksi di akunmu: ${tasks.joinToString("; ")}")
             }
@@ -491,13 +542,14 @@ internal class SpaceWebViewBridge(
             } else {
                 appendLine("Ini giliran estafet terakhir, berikan jawaban penutup yang tuntas tanpa men-tag anggota lain.")
             }
-            append("Balas di Group Room sebagai ${member.account.label} dengan penjelasan hasil yang substantif.")
+            append("Balas di grup Ruang Ngopi sebagai ${member.account.label} dengan penjelasan hasil yang substantif.")
         }
     }
 
     private suspend fun evalJson(webView: WebView, script: String): JSONObject? =
-        withContext(Dispatchers.Main) {
-            suspendCancellableCoroutine { cont ->
+        withTimeoutOrNull(4_000L) {
+            withContext(Dispatchers.Main) {
+                suspendCancellableCoroutine { cont ->
                 runCatching {
                     webView.evaluateJavascript(script) { raw ->
                         if (!cont.isActive) return@evaluateJavascript
@@ -506,6 +558,7 @@ internal class SpaceWebViewBridge(
                     }
                 }.onFailure {
                     if (cont.isActive) cont.resume(null)
+                }
                 }
             }
         }

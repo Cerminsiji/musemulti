@@ -8,7 +8,7 @@
 
 Aplikasi Android multi-akun untuk [muse.ai](https://muse.ai) dengan identitas visual warkop yang hangat: krem, cokelat kopi, karamel, dan hijau tua.
 
-[![Versi](https://img.shields.io/badge/versi-1.6.1-brown)](https://github.com/Cerminsiji/musemulti/tree/build-apk)
+[![Versi](https://img.shields.io/badge/versi-1.7.0-brown)](https://github.com/Cerminsiji/musemulti/tree/build-apk)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-green)](#cara-instal)
 [![Lisensi](https://img.shields.io/badge/lisensi-MIT-blue)](LICENSE)
 
@@ -20,16 +20,16 @@ Aplikasi Android multi-akun untuk [muse.ai](https://muse.ai) dengan identitas vi
 | | |
 |---|---|
 | Package | `com.cerminsiji.warkopmuse` |
-| Versi | `1.6.1` (`versionCode 21`) |
+| Versi | `1.7.0` (`versionCode 22`) |
 | Android minimum | 8.0 / API 26 |
 | Target SDK | 34 |
-| Nama file APK rilis | `Warkop Muse 1.6.1 signed.APK` |
+| Nama file APK rilis | `Warkop Muse 1.7.0 signed.APK` |
 
 ## Tentang
 
 Warkop Muse menjalankan beberapa akun Muse dalam satu aplikasi Android. Setiap akun memakai profil WebView terpisah, sehingga sesi login antar-akun tidak tercampur selama WebView perangkat mendukung multi-profile.
 
-Fitur grupnya bernama **Meja Grup**: ruang lokal untuk memberi tugas ke akun Muse tertentu dengan mention. Pesan grup disimpan di perangkat sendiri, bukan di server bersama.
+Fitur grupnya bernama **Ruang Ngopi**: beberapa grup lokal, masing-masing dengan anggota akun Muse pilihan sendiri. Memilih satu grup otomatis mengaktifkan semua anggotanya. Pesan tiap grup disimpan di perangkat sendiri, bukan di server bersama.
 
 ## Fitur utama
 
@@ -44,33 +44,34 @@ Fitur grupnya bernama **Meja Grup**: ruang lokal untuk memberi tugas ke akun Mus
 - Upload file/gambar dari pemilih file WebView.
 - Izin kamera/mikrofon WebView hanya diteruskan untuk origin `muse.ai`; skema tautan berbahaya seperti `file:`, `content:`, dan `javascript:` diblokir.
 
-### Meja Grup lokal tanpa pihak ketiga
+### Ruang Ngopi multi-group lokal tanpa pihak ketiga
 
-- Pesan grup disimpan lokal di perangkat sebagai JSON privat aplikasi, maksimum 500 pesan.
+- Buat banyak grup, pilih anggota akun untuk tiap grup, edit nama/warna/ikon/anggota, atau hapus grup. Grup aktif terakhir tersimpan.
+- Saat grup dipilih atau dibuka, **semua anggota otomatis disiapkan bertahap**: statusnya terlihat sebagai Menyiapkan, Siap, Siap • bergiliran, Belum login, atau Gagal. Bila anggota lebih banyak dari batas WebView hangat, mereka diproses bergiliran dan tetap diprioritaskan saat di-tag, bukan dilewati diam-diam.
+- Riwayat pesan, mention, `@semua`, pencarian, salin/hapus/ekspor pesan, dan notifikasi bekerja per grup. `@semua` berarti semua anggota grup aktif.
+- Pesan tiap grup disimpan lokal di perangkat sebagai JSON privat aplikasi, maksimum 500 pesan per grup. Room lama otomatis dimigrasikan menjadi grup pertama **Ruang Ngopi** tanpa menghapus riwayat.
 - **Tidak ada Cloudflare Worker, server ruang bersama, room token, client key, atau endpoint transkripsi pihak ketiga** untuk chat grup.
-- Hanya akun yang di-tag, `@semua`, atau peserta call yang dibangunkan; akun lain tetap tidur untuk menghemat RAM.
-- Estafet tugas hanya melalui WebView `muse.ai` milik akun yang di-tag.
-- Nama room bisa diganti sendiri: buka **Meja Grup**, ketuk ikon pensil atau judul room, isi nama baru (maksimal 40 karakter), lalu **Simpan**. Tombol **Reset** mengembalikan nama ke “Meja Grup Muse”. Nama tersimpan lokal dan mengganti nama tidak mengubah riwayat pesan.
-- Pencarian pesan/pengirim/mention, salin pesan, hapus pesan, ekspor riwayat sebagai file `.txt`, dan konfirmasi sebelum membersihkan seluruh riwayat.
-- Notifikasi lokal saat balasan Meja Grup selesai dan pengguna tidak sedang melihat grup. Tanpa server push pihak ketiga.
-- Call push-to-talk dengan TTS lokal. Dikte suara hanya memakai pengenalan suara on-device bila tersedia; bila tidak tersedia, aplikasi meminta pengguna mengetik manual.
+- Estafet tugas hanya melalui WebView `muse.ai` milik anggota yang di-tag. Akun non-anggota boleh tidur untuk menghemat RAM; WebView anggota grup aktif dilindungi dari eviction oleh akun lain.
+- Nama grup bisa diganti dari dialog edit grup atau judul grup (maksimal 40 karakter). Mengganti nama/anggota tidak mengubah riwayat pesan grup tersebut.
+- Notifikasi lokal saat balasan grup selesai dan pengguna tidak sedang melihat grup. Tanpa server push pihak ketiga.
+- Call push-to-talk dengan TTS lokal untuk anggota grup aktif. Dikte suara hanya memakai pengenalan suara on-device bila tersedia; bila tidak tersedia, aplikasi meminta pengguna mengetik manual.
 
 ### Tampilan dan kenyamanan
 
-- Logo para Muse ngopi bareng di warkop, splash screen “Ngopi bareng, kerja bareng”, dan animasi loading Muse ngopi.
+- Logo baru lima karakter Muse di warkop—ada yang ngopi, bertukar pendapat, dan jaga warkop—dipakai di launcher, splash screen “Ngopi bareng, kerja bareng”, dan animasi loading Muse ngopi.
 - Tema **Sistem / Terang / Gelap** dengan palet warkop.
-- Navigasi bawah selalu berlabel: **Akun, Monitor, Meja Grup, Pengaturan**.
+- Navigasi bawah selalu berlabel: **Akun, Monitor, Grup, Pengaturan**.
 
 ### Backup, hemat RAM, dan update
 
-- Backup/impor lokal (JSON) untuk konfigurasi akun, pengaturan, nama room, dan riwayat Meja Grup. Backup **tidak** berisi password, cookie, token, atau file avatar.
+- Backup/impor lokal (JSON) untuk konfigurasi akun, pengaturan, semua grup Ruang Ngopi beserta anggota dan riwayat pesannya. Backup **tidak** berisi password, cookie, token, atau file avatar.
 - Pengaturan hemat RAM: batas 1–4 WebView hangat, tidur otomatis 15 detik–5 menit, dan bersihkan cache WebView tanpa menghapus login.
 - Update checker membaca GitHub Releases repo ini; cek otomatis saat aplikasi dibuka bisa dimatikan, tombol cek manual tetap tersedia, dan changelog rilis ditampilkan di Pengaturan.
 - Halaman **Tentang & Diagnostik**: versi, package, potongan signer SHA-256, versi WebView, dukungan multi-profile, ruang bebas, dan tombol salin laporan tanpa data sensitif.
 
 ## Cara instal
 
-1. Unduh file APK dari [Releases](https://github.com/Cerminsiji/musemulti/releases). Nama file rilis mengikuti format `Warkop Muse <versi> signed.APK`, contohnya `Warkop Muse 1.6.1 signed.APK`.
+1. Unduh file APK dari [Releases](https://github.com/Cerminsiji/musemulti/releases). Nama file rilis mengikuti format `Warkop Muse <versi> signed.APK`, contohnya `Warkop Muse 1.7.0 signed.APK`.
 2. Buka file `.APK` tersebut di HP Android 8.0 atau lebih baru.
 3. Bila diminta, izinkan **“Pasang aplikasi tidak dikenal”** untuk aplikasi yang membuka file APK (mis. File Manager atau browser).
 4. Ketuk **Pasang**, lalu buka Warkop Muse dan tambahkan akun Muse pertamamu.
@@ -81,7 +82,7 @@ Catatan: artifact di tab **Actions** GitHub berbentuk ZIP dan bukan file instala
 
 Versi debug awal (1.4.9/1.5.0) ditandatangani debug key runner GitHub yang bisa berubah tiap build. Mulai 1.5.1, APK ditandatangani **keystore persisten** yang sama untuk rilis berikutnya.
 
-Karena tanda tangannya berbeda, APK 1.5.1/1.6.0/1.6.1 **tidak bisa menimpa** instalasi debug lama. Uninstall Warkop Muse versi debug lama sekali, lalu pasang versi bertanda tangan persisten. Data lokal aplikasi lama bisa hilang saat uninstall. Setelah itu, update berikutnya dengan keystore yang sama dan `versionCode` lebih tinggi bisa menimpa normal, termasuk lewat auto-update.
+Karena tanda tangannya berbeda, APK 1.5.1 dan sesudahnya **tidak bisa menimpa** instalasi debug lama. Uninstall Warkop Muse versi debug lama sekali, lalu pasang versi bertanda tangan persisten. Data lokal aplikasi lama bisa hilang saat uninstall. Setelah itu, update berikutnya dengan keystore yang sama dan `versionCode` lebih tinggi bisa menimpa normal, termasuk lewat auto-update.
 
 ## Update dan auto-update
 
@@ -119,7 +120,7 @@ Urutan rilis versi berikutnya:
 
 1. Naikkan `versionName` dan `versionCode` di `app/build.gradle.kts`, lalu push ke branch `build-apk`.
 2. Pastikan empat GitHub Secrets signing sudah terpasang (lihat di bawah).
-3. Buat tag yang cocok dengan `versionName`, misalnya `versionName 1.6.1` → tag `v1.6.1`, dari commit terbaru branch `build-apk`.
+3. Buat tag yang cocok dengan `versionName`, misalnya `versionName 1.7.0` → tag `v1.7.0`, dari commit terbaru branch `build-apk`.
 4. Workflow membangun APK, menamainya `Warkop Muse <versi> signed.APK` beserta file `.sha256`, lalu membuat GitHub Release non-draft/non-prerelease/latest.
 5. Update checker di aplikasi membaca release latest tersebut dan menemukan file `.APK`.
 
@@ -142,11 +143,11 @@ Tanpa secrets lengkap, workflow fallback ke APK debug dan memberi peringatan. De
 │       │   ├── MainActivity.kt          # entry point, splash, navigasi
 │       │   ├── MuseWebViewManager.kt    # WebView multi-akun, unduhan, upload
 │       │   ├── AccountRepository.kt     # data akun dan pengaturan
-│       │   ├── LocalSpaceStore.kt       # penyimpanan Meja Grup lokal
+│       │   ├── LocalSpaceStore.kt       # penyimpanan multi-group Ruang Ngopi lokal
 │       │   ├── GroupRoom.kt             # estafet mention antar-akun
 │       │   ├── VoiceCallManager.kt      # call push-to-talk dan TTS
 │       │   ├── GitHubUpdateManager.kt   # cek/unduh update dari Releases
-│       │   └── ui/                      # layar Akun, Monitor, Meja Grup, Pengaturan
+│       │   └── ui/                      # layar Akun, Monitor, Grup, Pengaturan
 │       └── res/                         # logo, splash, tema, ikon
 ├── .github/workflows/
 │   ├── build-apk.yml                    # build APK debug di branch build-apk
@@ -156,7 +157,7 @@ Tanpa secrets lengkap, workflow fallback ke APK debug dan memberi peringatan. De
 
 ## Privasi dan keamanan
 
-- Chat Meja Grup tersimpan lokal di perangkat; tidak ada server ruang bersama pihak ketiga.
+- Chat Ruang Ngopi tersimpan lokal di perangkat; tidak ada server ruang bersama pihak ketiga.
 - Backup lokal tidak mengekspor password, cookie, token, atau sesi login.
 - Izin kamera/mikrofon WebView hanya untuk origin `muse.ai`.
 - Keystore dan password signing tidak disimpan di repo; rilis otomatis memakai GitHub Secrets.
@@ -166,7 +167,7 @@ Tanpa secrets lengkap, workflow fallback ke APK debug dan memberi peringatan. De
 
 - Dikte suara bergantung pada pengenalan suara on-device; di sebagian perangkat Android 11 fitur ini mungkin tidak tersedia dan pengguna perlu mengetik manual.
 - Voice note tersimpan dan foreground microphone service belum termasuk; call yang ada bersifat push-to-talk.
-- Tidak ada sinkronisasi cloud/multi-perangkat untuk Meja Grup, sesuai prinsip chat lokal tanpa pihak ketiga.
+- Tidak ada sinkronisasi cloud/multi-perangkat untuk Ruang Ngopi, sesuai prinsip chat lokal tanpa pihak ketiga.
 - Isolasi sesi antar-akun bergantung pada dukungan multi-profile WebView perangkat; bila tidak didukung, aplikasi menampilkan peringatan.
 - Update di luar Play Store tetap memerlukan persetujuan pemasangan dari pengguna.
 
@@ -180,6 +181,9 @@ Periksa koneksi internet, lalu cek manual di Pengaturan. Update hanya muncul bil
 
 **Halaman akun blank**
 Ketuk **Coba Lagi** pada overlay error, atau kembali ke **Beranda** akun. Bila masih blank, tutup dan buka lagi akun tersebut; periksa juga pengaturan hemat RAM (batas WebView hangat dan tidur otomatis) di Pengaturan.
+
+**Muse yang di-tag tidak bangun**
+Pastikan akun itu anggota grup aktif dan statusnya bukan “Belum login”. Ketuk chip anggota untuk membangunkan ulang, atau buka akunnya sekali untuk memastikan sesi muse.ai masih aktif. Di jaringan lambat, composer kini ditunggu lebih lama dan dicoba ulang otomatis; pesan kegagalan akan menyebut akun yang belum siap.
 
 **Login tidak tersimpan / akun tercampur**
 Pastikan WebView perangkat mendukung multi-profile di halaman Tentang & Diagnostik. Jangan bersihkan data aplikasi; tombol bersihkan cache di Pengaturan tidak menghapus login.

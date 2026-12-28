@@ -61,6 +61,11 @@ class MuseWebViewManager {
             trimWarmWebViews()
         }
 
+    /** Active-group members are evicted only after non-members. */
+    var protectedAccountIds: Set<String> = emptySet()
+    /** Accounts in a live turn/call/foreground must never be evicted. */
+    var pinnedAccountIds: Set<String> = emptySet()
+
     fun setAccountEventCallbacks(
         accountId: String,
         onIdentityDetected: (String) -> Unit,
@@ -725,7 +730,11 @@ class MuseWebViewManager {
 
     private fun evictOldestWarmIfNeeded(exceptId: String) {
         while (cachedWebViews.size >= maxWarmWebViews) {
-            val victim = cachedWebViews.keys.firstOrNull { it != exceptId } ?: break
+            val victim = cachedWebViews.keys.firstOrNull {
+                it != exceptId && it !in pinnedAccountIds && it !in protectedAccountIds
+            } ?: cachedWebViews.keys.firstOrNull {
+                it != exceptId && it !in pinnedAccountIds
+            } ?: break
             destroyWebView(victim, clearCache = false)
         }
     }
@@ -782,7 +791,11 @@ class MuseWebViewManager {
 
     fun trimWarmWebViews(exceptId: String? = null) {
         while (cachedWebViews.size > maxWarmWebViews) {
-            val victim = cachedWebViews.keys.firstOrNull { it != exceptId } ?: break
+            val victim = cachedWebViews.keys.firstOrNull {
+                it != exceptId && it !in pinnedAccountIds && it !in protectedAccountIds
+            } ?: cachedWebViews.keys.firstOrNull {
+                it != exceptId && it !in pinnedAccountIds
+            } ?: break
             destroyWebView(victim, clearCache = false)
         }
     }

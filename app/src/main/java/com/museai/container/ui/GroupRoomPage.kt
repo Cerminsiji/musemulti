@@ -23,6 +23,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,7 +52,9 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AlternateEmail
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
@@ -70,6 +73,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -143,6 +147,33 @@ internal fun GroupRoomPage(
     var localError by remember { mutableStateOf<String?>(null) }
     var showRenameRoomDialog by remember { mutableStateOf(false) }
     var showClearHistoryDialog by remember { mutableStateOf(false) }
+    var showGroupEditorDialog by remember { mutableStateOf(false) }
+    var editingGroupId by remember { mutableStateOf<String?>(null) }
+    var groupEditorName by remember { mutableStateOf("") }
+    var groupEditorMemberIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var groupEditorAccentId by remember { mutableStateOf(AccentPreset.ORANGE.id) }
+    var groupEditorIconId by remember { mutableStateOf("coffee") }
+    var groupEditorError by remember { mutableStateOf<String?>(null) }
+
+    fun openCreateGroup() {
+        editingGroupId = null
+        groupEditorName = ""
+        groupEditorMemberIds = emptySet()
+        groupEditorAccentId = AccentPreset.ORANGE.id
+        groupEditorIconId = "coffee"
+        groupEditorError = null
+        showGroupEditorDialog = true
+    }
+
+    fun openEditGroup(group: com.museai.container.WarkopGroup) {
+        editingGroupId = group.id
+        groupEditorName = group.safeName
+        groupEditorMemberIds = group.memberAccountIds.toSet()
+        groupEditorAccentId = group.accentId
+        groupEditorIconId = group.iconId
+        groupEditorError = null
+        showGroupEditorDialog = true
+    }
     var messageSearchQuery by rememberSaveable { mutableStateOf("") }
     var roomNameDraft by remember(room.config.safeRoomDisplayName) {
         mutableStateOf(room.config.safeRoomDisplayName)
@@ -402,9 +433,9 @@ internal fun GroupRoomPage(
                     )
                     Text(
                         text = when {
-                            !room.config.isConfigured -> "Ruang lokal belum siap"
-                            room.isConnected -> "Muse Space lokal • Room #${room.config.normalizedRoom} • Live"
-                            else -> "Muse Space lokal • Room #${room.config.normalizedRoom}"
+                            !room.config.isConfigured -> "Ruang Ngopi lokal belum siap"
+                            room.isConnected -> "Ruang Ngopi • ${room.members.size} anggota aktif • lokal"
+                            else -> "Ruang Ngopi • ${room.members.size} anggota • lokal"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (room.isConnected) MuseColors.StatusLiveText else MuseColors.TextSecondary,
@@ -428,7 +459,7 @@ internal fun GroupRoomPage(
                     Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Rounded.Edit,
-                            contentDescription = "Ganti nama room",
+                            contentDescription = "Ganti nama grup",
                             tint = MuseColors.TextPrimary,
                             modifier = Modifier.size(18.dp)
                         )
@@ -444,7 +475,7 @@ internal fun GroupRoomPage(
                         Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Rounded.Refresh,
-                                contentDescription = "Muat ulang meja grup",
+                                contentDescription = "Muat ulang grup",
                                 tint = MuseColors.TextPrimary,
                                 modifier = Modifier.size(18.dp)
                             )
@@ -462,7 +493,7 @@ internal fun GroupRoomPage(
                         Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Rounded.DeleteSweep,
-                                contentDescription = "Bersihkan pesan room",
+                                contentDescription = "Bersihkan pesan grup",
                                 tint = MuseColors.StatusDanger,
                                 modifier = Modifier.size(18.dp)
                             )
@@ -470,6 +501,158 @@ internal fun GroupRoomPage(
                     }
                 }
             }
+        }
+
+        // Multi-group selector: choosing a group activates all its members.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            room.groups.forEach { group ->
+                val isActive = group.id == room.config.groupId
+                val accent = AccentPreset.fromId(group.accentId).color
+                Surface(
+                    onClick = {
+                        room.selectGroup(group.id)
+                            .onFailure { localError = it.message }
+                    },
+                    shape = RoundedCornerShape(18.dp),
+                    color = if (isActive) accent.copy(alpha = 0.16f) else MuseColors.SurfaceWhite,
+                    border = BorderStroke(
+                        if (isActive) 2.dp else 1.dp,
+                        if (isActive) accent else MuseColors.BorderSubtle
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 8.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(accent),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = group.safeName.take(1).uppercase(),
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = group.safeName,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MuseColors.TextPrimary,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = "${group.memberAccountIds.size} anggota" +
+                                    if (isActive) " • aktif" else "",
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp),
+                                color = MuseColors.TextSecondary,
+                                maxLines = 1
+                            )
+                        }
+                        Surface(
+                            onClick = { openEditGroup(group) },
+                            shape = CircleShape,
+                            color = MuseColors.SurfaceSoft
+                        ) {
+                            Icon(
+                                Icons.Rounded.Edit,
+                                contentDescription = "Edit grup ${group.safeName}",
+                                tint = MuseColors.TextSecondary,
+                                modifier = Modifier.padding(6.dp).size(15.dp)
+                            )
+                        }
+                    }
+                }
+            }
+            Surface(
+                onClick = { openCreateGroup() },
+                shape = RoundedCornerShape(18.dp),
+                color = MuseColors.Accent,
+                border = BorderStroke(1.dp, MuseColors.Accent)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
+                    Text("Grup", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        if (room.members.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp, vertical = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                room.members.forEach { member ->
+                    val status = room.memberWakeStatuses[member.account.id]
+                        ?: when {
+                            !member.hasSavedCookie -> "Belum login"
+                            member.account.id in warmAccountIds -> "Siap"
+                            else -> "Aktif • antre hangat"
+                        }
+                    Surface(
+                        onClick = {
+                            if (member.hasSavedCookie) onWakeAccount(member.account)
+                            else onOpenAccount(member.account)
+                        },
+                        shape = CircleShape,
+                        color = MuseColors.SurfaceWhite,
+                        border = BorderStroke(1.dp, MuseColors.BorderSubtle)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 5.dp, end = 10.dp, top = 5.dp, bottom = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            AccountAvatar(
+                                account = member.account,
+                                size = 24.dp,
+                                showLiveDot = status.startsWith("Siap")
+                            )
+                            Column {
+                                Text(
+                                    member.account.label,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MuseColors.TextPrimary,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    status,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 9.sp),
+                                    color = MuseColors.TextSecondary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            Text(
+                text = "Grup ini belum punya anggota. Ketuk ikon edit pada grup untuk memilih akun.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MuseColors.StatusDanger,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+            )
         }
 
         if (room.messages.isNotEmpty()) {
@@ -545,7 +728,7 @@ internal fun GroupRoomPage(
                             color = MuseColors.TextPrimary
                         )
                         Text(
-                            text = "Semua akun Muse bisa saling baca dan balas di 1 ruang grup bersama yang tersimpan lokal di perangkat ini, tanpa server ruang bersama.",
+                            text = "Buat beberapa grup Ruang Ngopi, pilih anggota tiap grup, lalu pilih grup untuk mengaktifkan semua anggotanya. Chat tersimpan lokal tanpa server bersama.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MuseColors.TextSecondary
                         )
@@ -564,7 +747,7 @@ internal fun GroupRoomPage(
                                     color = MuseColors.TextPrimary
                                 )
                                 Text(
-                                    text = "1. Tag akun yang ingin dibangunkan dengan @nama.\n2. Kirim pesan, atau mulai Call untuk bicara.\n3. Akun yang tidak di-tag tetap tidur untuk menghemat RAM.",
+                                    text = "1. Buat grup dan pilih akun anggota.\n2. Pilih grup: semua anggota otomatis disiapkan.\n3. Tag @nama atau @semua, lalu kirim pesan.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MuseColors.TextSecondary
                                 )
@@ -642,7 +825,7 @@ internal fun GroupRoomPage(
                                     color = MuseColors.TextPrimary
                                 )
                                 Text(
-                                    text = "Meja masih kosong. Ketik @ di bawah untuk memilih satu atau beberapa akun Muse, lalu kirim pesan. Balasan masuk otomatis ke ruang ini.",
+                                    text = "Ruang Ngopi masih kosong. Anggota grup ini sudah disiapkan; ketik @nama atau @semua lalu kirim pesan.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MuseColors.TextSecondary
                                 )
@@ -1193,6 +1376,200 @@ internal fun GroupRoomPage(
         }
     }
 
+    if (showGroupEditorDialog) {
+        AlertDialog(
+            onDismissRequest = { showGroupEditorDialog = false },
+            containerColor = MuseColors.SurfaceWhite,
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Text(
+                    if (editingGroupId == null) "Buat grup Ruang Ngopi" else "Edit grup",
+                    color = MuseColors.TextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 560.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = groupEditorName,
+                        onValueChange = {
+                            groupEditorName = it.take(MAX_ROOM_DISPLAY_NAME_LENGTH + 10)
+                            groupEditorError = null
+                        },
+                        label = { Text("Nama grup") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text("Warna grup", style = MaterialTheme.typography.labelLarge, color = MuseColors.TextPrimary)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AccentPreset.entries.forEach { preset ->
+                            Surface(
+                                onClick = { groupEditorAccentId = preset.id },
+                                shape = CircleShape,
+                                color = preset.color,
+                                border = BorderStroke(
+                                    if (groupEditorAccentId == preset.id) 3.dp else 1.dp,
+                                    if (groupEditorAccentId == preset.id) MuseColors.TextPrimary else MuseColors.BorderSubtle
+                                ),
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                if (groupEditorAccentId == preset.id) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Rounded.Check, contentDescription = preset.label, tint = Color.White, modifier = Modifier.size(17.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Text("Ikon grup", style = MaterialTheme.typography.labelLarge, color = MuseColors.TextPrimary)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            "coffee" to "Ngopi",
+                            "groups" to "Diskusi",
+                            "work" to "Kerja",
+                            "face" to "Santai",
+                            "bolt" to "Cepat",
+                            "headphones" to "Audio",
+                            "code" to "Kode"
+                        ).forEach { (iconId, label) ->
+                            val selected = groupEditorIconId == iconId
+                            Surface(
+                                onClick = { groupEditorIconId = iconId },
+                                shape = CircleShape,
+                                color = if (selected) MuseColors.AccentSoft else MuseColors.SurfaceSoft,
+                                border = BorderStroke(1.dp, if (selected) MuseColors.Accent else MuseColors.BorderSubtle)
+                            ) {
+                                Text(
+                                    label,
+                                    color = if (selected) MuseColors.AccentText else MuseColors.TextSecondary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        "Pilih anggota (${groupEditorMemberIds.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MuseColors.TextPrimary
+                    )
+                    if (room.allMembers.isEmpty()) {
+                        Text(
+                            "Belum ada akun. Tambahkan akun dulu di tab Akun.",
+                            color = MuseColors.TextSecondary,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    room.allMembers.forEach { member ->
+                        val checked = member.account.id in groupEditorMemberIds
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    groupEditorMemberIds = if (checked) {
+                                        groupEditorMemberIds - member.account.id
+                                    } else {
+                                        groupEditorMemberIds + member.account.id
+                                    }
+                                    groupEditorError = null
+                                }
+                                .padding(vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { isChecked ->
+                                    groupEditorMemberIds = if (isChecked) {
+                                        groupEditorMemberIds + member.account.id
+                                    } else {
+                                        groupEditorMemberIds - member.account.id
+                                    }
+                                    groupEditorError = null
+                                }
+                            )
+                            AccountAvatar(account = member.account, size = 32.dp, showLiveDot = member.hasSavedCookie)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(member.account.label, color = MuseColors.TextPrimary, fontWeight = FontWeight.Bold, maxLines = 1)
+                                Text(
+                                    if (member.hasSavedCookie) "@${member.mention} • sudah login" else "@${member.mention} • belum login",
+                                    color = MuseColors.TextSecondary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                    if (!groupEditorError.isNullOrBlank()) {
+                        Text(groupEditorError!!, color = MuseColors.StatusDanger, style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (editingGroupId != null && room.groups.size > 1) {
+                        Text(
+                            "Hapus grup ini",
+                            color = MuseColors.StatusDanger,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clickable {
+                                    room.deleteGroup(editingGroupId!!)
+                                        .onSuccess {
+                                            showGroupEditorDialog = false
+                                            Toast.makeText(context, "Grup dihapus", Toast.LENGTH_SHORT).show()
+                                        }
+                                        .onFailure { groupEditorError = it.message }
+                                }
+                                .padding(vertical = 6.dp)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (groupEditorMemberIds.isEmpty()) {
+                            groupEditorError = "Pilih minimal satu akun anggota."
+                            return@Button
+                        }
+                        val result = if (editingGroupId == null) {
+                            room.createGroup(
+                                groupEditorName,
+                                groupEditorMemberIds.toList(),
+                                groupEditorAccentId,
+                                groupEditorIconId
+                            )
+                        } else {
+                            room.updateGroup(
+                                editingGroupId!!,
+                                groupEditorName,
+                                groupEditorMemberIds.toList(),
+                                groupEditorAccentId,
+                                groupEditorIconId
+                            )
+                        }
+                        result.onSuccess {
+                            showGroupEditorDialog = false
+                            Toast.makeText(context, "Grup $it aktif", Toast.LENGTH_SHORT).show()
+                        }.onFailure { groupEditorError = it.message }
+                    },
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = MuseColors.Accent, contentColor = Color.White)
+                ) { Text("Simpan & Aktifkan") }
+            },
+            dismissButton = {
+                Surface(onClick = { showGroupEditorDialog = false }, shape = CircleShape, color = MuseColors.SurfaceSoft) {
+                    Text("Batal", color = MuseColors.TextPrimary, modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp))
+                }
+            }
+        )
+    }
+
     if (showClearHistoryDialog) {
         AlertDialog(
             onDismissRequest = { showClearHistoryDialog = false },
@@ -1226,7 +1603,7 @@ internal fun GroupRoomPage(
     if (showRenameRoomDialog) {
         AlertDialog(
             onDismissRequest = { showRenameRoomDialog = false },
-            title = { Text("Ganti nama room") },
+            title = { Text("Ganti nama grup") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
@@ -1235,7 +1612,7 @@ internal fun GroupRoomPage(
                             roomNameDraft = it.take(MAX_ROOM_DISPLAY_NAME_LENGTH + 10)
                             roomNameError = null
                         },
-                        label = { Text("Nama room") },
+                        label = { Text("Nama grup") },
                         supportingText = {
                             Text(
                                 roomNameError
@@ -1254,7 +1631,7 @@ internal fun GroupRoomPage(
                         room.renameRoom(roomNameDraft)
                             .onSuccess {
                                 showRenameRoomDialog = false
-                                Toast.makeText(context, "Nama room diganti jadi $it", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "Nama grup diganti jadi $it", Toast.LENGTH_SHORT).show()
                             }
                             .onFailure { roomNameError = it.message }
                     },
@@ -1272,7 +1649,7 @@ internal fun GroupRoomPage(
                                 .onSuccess {
                                     roomNameDraft = DEFAULT_ROOM_DISPLAY_NAME
                                     showRenameRoomDialog = false
-                                    Toast.makeText(context, "Nama room direset", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "Nama grup direset", Toast.LENGTH_SHORT).show()
                                 }
                                 .onFailure { roomNameError = it.message }
                         }

@@ -49,13 +49,22 @@ internal class GroupRoom(
     private val onAccountTurnFinished: (String) -> Unit = {},
     private val onAccountIdle: (String) -> Unit = {},
     private val onAgentReply: (RoomMember, String) -> Unit = { _, _ -> },
-    private val onCallEnded: () -> Unit = {}
+    private val onCallEnded: () -> Unit = {},
+    private val onGroupSelected: (List<RoomMember>) -> Unit = {}
 ) {
     var config by mutableStateOf(
         runCatching { spaceClient.loadConfig() }.getOrDefault(SpaceConfig())
     )
         private set
+    var groups by mutableStateOf<List<WarkopGroup>>(
+        runCatching { spaceClient.loadGroups() }.getOrDefault(emptyList())
+    )
+        private set
+    var allMembers by mutableStateOf<List<RoomMember>>(emptyList())
+        private set
     var members by mutableStateOf<List<RoomMember>>(emptyList())
+        private set
+    var memberWakeStatuses by mutableStateOf<Map<String, String>>(emptyMap())
         private set
     var messages by mutableStateOf<List<SpaceMessage>>(emptyList())
         private set
@@ -116,15 +125,125 @@ internal class GroupRoom(
 
     fun syncAccounts(accounts: List<MuseAccount>, cookieAccountIds: Set<String>) {
         val roster = buildRoomMembers(accounts, cookieAccountIds)
-        members = roster
-        val validIds = roster.map { it.account.id }.toSet()
+        allMembers = roster
+        groups = spaceClient.ensureLegacyGroupMembers(accounts.map { it.id })
+        config = spaceClient.loadConfig()
+        refreshActiveMembers()
+        val validIds = members.map { it.account.id }.toSet()
         selectedIds = selectedIds.intersect(validIds)
+        callMemberIds = callMemberIds.intersect(validIds)
+    }
+
+    private fun refreshActiveMembers() {
+        val active = groups.firstOrNull { it.id == config.groupId }
+        val memberIds = active?.memberAccountIds.orEmpty().toSet()
+        members = allMembers.filter { it.account.id in memberIds }
+        memberWakeStatuses = memberWakeStatuses.filterKeys { it in memberIds }
+    }
+
+    fun setMemberWakeStatus(accountId: String, status: String?) {
+        memberWakeStatuses = if (status.isNullOrBlank()) {
+            memberWakeStatuses - accountId
+        } else {
+            memberWakeStatuses + (accountId to status)
+        }
+    }
+
+    fun wakeActiveGroup() {
+        if (members.isEmpty()) return
+        members.forEach { member ->
+            setMemberWakeStatus(
+                member.account.id,
+                if (member.hasSavedCookie) "Menyiapkan" else "Belum login"
+            )
+        }
+        onGroupSelected(members)
+    }
+
+    fun selectGroup(groupId: String): Result<String> {
+        if (groupId == config.groupId) {
+            wakeActiveGroup()
+            return Result.success(config.safeRoomDisplayName)
+        }
+        cancelDispatch()
+        endCall()
+        return spaceClient.selectGroup(groupId).map { saved ->
+            config = saved
+            groups = spaceClient.loadGroups()
+            refreshActiveMembers()
+            messages = emptyList()
+            lastMessageId = 0L
+            draft = ""
+            selectedIds = emptySet()
+            pendingAttachments = emptyList()
+            replyingTo = null
+            errorMessage = null
+            isConnected = true
+            connectionStatus = "Grup ${saved.safeRoomDisplayName} aktif"
+            refreshNow()
+            wakeActiveGroup()
+            saved.safeRoomDisplayName
+        }
+    }
+
+    fun createGroup(
+        name: String,
+        memberAccountIds: List<String>,
+        accentId: String,
+        iconId: String
+    ): Result<String> = spaceClient.createGroup(name, memberAccountIds, accentId, iconId)
+        .mapCatching { group ->
+            groups = spaceClient.loadGroups()
+            selectGroup(group.id).getOrThrow()
+        }
+
+    fun updateGroup(
+        groupId: String,
+        name: String,
+        memberAccountIds: List<String>,
+        accentId: String,
+        iconId: String
+    ): Result<String> = spaceClient.updateGroup(
+        groupId, name, memberAccountIds, accentId, iconId
+    ).map { group ->
+        groups = spaceClient.loadGroups()
+        config = spaceClient.loadConfig()
+        refreshActiveMembers()
+        selectedIds = selectedIds.intersect(members.map { it.account.id }.toSet())
+        if (group.id == config.groupId) wakeActiveGroup()
+        group.safeName
+    }
+
+    fun deleteGroup(groupId: String): Result<String> {
+        val wasActive = groupId == config.groupId
+        if (wasActive) {
+            cancelDispatch()
+            endCall()
+        }
+        return spaceClient.deleteGroup(groupId).map {
+            groups = spaceClient.loadGroups()
+            config = spaceClient.loadConfig()
+            refreshActiveMembers()
+            if (wasActive) {
+                messages = emptyList()
+                lastMessageId = 0L
+                draft = ""
+                selectedIds = emptySet()
+                pendingAttachments = emptyList()
+                replyingTo = null
+                refreshNow()
+                wakeActiveGroup()
+            }
+            config.safeRoomDisplayName
+        }
     }
 
     fun updateConfig(newConfig: SpaceConfig, onResult: (Boolean, String) -> Unit = { _, _ -> }) {
         cancelDispatch()
         val saved = spaceClient.saveConfig(newConfig)
         config = saved
+        groups = spaceClient.loadGroups()
+        refreshActiveMembers()
         messages = emptyList()
         lastMessageId = 0L
         errorMessage = null
@@ -179,7 +298,9 @@ internal class GroupRoom(
         scope.launch {
             val result = spaceClient.importBackupJson(config, backup)
             result.onSuccess {
+                groups = spaceClient.loadGroups()
                 config = spaceClient.loadConfig()
+                refreshActiveMembers()
                 messages = emptyList()
                 lastMessageId = 0L
                 refreshNow()
@@ -499,8 +620,23 @@ internal class GroupRoom(
             activeDispatchAccountIds = activeDispatchAccountIds - accountId
             if (activeDispatchAccountIds.isEmpty()) cancelDispatch()
         }
-        members = members.filterNot { it.account.id == accountId }
+        allMembers = allMembers.filterNot { it.account.id == accountId }
+        groups.forEach { group ->
+            if (accountId in group.memberAccountIds) {
+                spaceClient.updateGroup(
+                    group.id,
+                    group.name,
+                    group.memberAccountIds - accountId,
+                    group.accentId,
+                    group.iconId
+                )
+            }
+        }
+        groups = spaceClient.loadGroups()
+        config = spaceClient.loadConfig()
+        refreshActiveMembers()
         selectedIds = selectedIds - accountId
+        memberWakeStatuses = memberWakeStatuses - accountId
     }
 
     fun send(context: Context): String? {
@@ -513,14 +649,14 @@ internal class GroupRoom(
 
         val wantsEveryone = EVERYONE_MENTION.containsMatchIn(rawInput)
         val explicitRecipients = when {
-            wantsEveryone -> members.filter { it.hasSavedCookie }
+            wantsEveryone -> members
             else -> resolvedSelectedMembers().ifEmpty {
                 // Voice-call turns go only to the accounts in the call.
                 members.filter { it.account.id in callMemberIds }
             }
         }
         if (explicitRecipients.isEmpty()) {
-            return "Tag minimal satu akun (@nama) atau tulis @semua. Akun yang tidak di-tag tidak dibangunkan."
+            return "Tag minimal satu anggota grup (@nama) atau tulis @semua untuk semua anggota grup aktif."
         }
         val dispatchTargets = explicitRecipients
 
@@ -684,6 +820,7 @@ internal class GroupRoom(
                     "Bangun..."
                 }
                 statusByAccount[member.account.id] = initialStatus
+                setMemberWakeStatus(member.account.id, "Menyiapkan")
             }
             publishAggregateStatus()
 
@@ -723,12 +860,16 @@ internal class GroupRoom(
                                                 status
                                             }
                                             statusByAccount[member.account.id] = labeledStatus
-                                            scope.launch(Dispatchers.Main) { publishAggregateStatus() }
+                                            scope.launch(Dispatchers.Main) {
+                                                setMemberWakeStatus(member.account.id, labeledStatus)
+                                                publishAggregateStatus()
+                                            }
                                         }
                                     )
 
                                     withContext(Dispatchers.Main) {
                                         turnResult.onSuccess { replyText ->
+                                            setMemberWakeStatus(member.account.id, "Siap")
                                             fetchIncremental(initial = false)
                                             val estafetTargets = extractMentionedMembers(
                                                 text = replyText,
@@ -787,6 +928,7 @@ internal class GroupRoom(
                                             }
                                         }.onFailure { err ->
                                             if (err is CancellationException) throw err
+                                            setMemberWakeStatus(member.account.id, "Gagal")
                                             failures.add(err.localizedMessage ?: "${member.account.label} gagal menjawab")
                                         }
                                     }
@@ -889,17 +1031,25 @@ private fun extractMentionedMembers(
 
     return roster.filter { candidate ->
         if (excludeAccountId != null && candidate.account.id == excludeAccountId) return@filter false
-        val mentionKey = compactMentionKey(candidate.mention)
-        val labelKey = compactMentionKey(candidate.account.label)
-        val matchedHandle = mentionKey in handleKeys || (labelKey.isNotEmpty() && labelKey in handleKeys)
+        val aliasKeys = listOf(
+            candidate.mention,
+            candidate.account.label,
+            candidate.account.detectedName.orEmpty(),
+            candidate.account.vmName.orEmpty()
+        ).map(::compactMentionKey).filter { it.isNotEmpty() }.toSet()
+        val matchedHandle = aliasKeys.any { it in handleKeys }
         if (matchedHandle) return@filter true
 
         // Also match spaced @Account Label mentions (e.g. "@Muse 1" or "@Konten Kreator")
-        val labelPattern = Regex(
-            "(?<![\\p{L}\\p{N}_@])@${Regex.escape(candidate.account.label.trim())}(?![\\p{L}\\p{N}_])",
-            RegexOption.IGNORE_CASE
-        )
-        candidate.account.label.isNotBlank() && labelPattern.containsMatchIn(text)
+        listOf(candidate.account.label, candidate.account.detectedName.orEmpty())
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .any { alias ->
+                Regex(
+                    "(?<![\\p{L}\\p{N}_@])@${Regex.escape(alias)}(?![\\p{L}\\p{N}_])",
+                    RegexOption.IGNORE_CASE
+                ).containsMatchIn(text)
+            }
     }
 }
 

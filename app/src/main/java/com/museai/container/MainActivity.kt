@@ -76,6 +76,8 @@ import com.museai.container.ui.WarkopCoffeeLoading
 import com.museai.container.ui.WebViewWorkspaceScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -155,7 +157,7 @@ class MainActivity : ComponentActivity() {
     private val exportChatLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain")
     ) { uri ->
-        if (uri != null) writeTextToUri(uri, groupRoom.exportChatText(), "Chat Meja Grup tersimpan")
+        if (uri != null) writeTextToUri(uri, groupRoom.exportChatText(), "Chat grup tersimpan")
     }
 
     private val importBackupLauncher = registerForActivityResult(
@@ -192,6 +194,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var spaceWebViewBridge: SpaceWebViewBridge
     private lateinit var voiceCallManager: VoiceCallManager
     private val sleepJobs = mutableMapOf<String, Job>()
+    private var groupWakeJob: Job? = null
 
     private var installedVersion by mutableStateOf("1.3.3")
     private var availableUpdate by mutableStateOf<AppUpdateInfo?>(null)
@@ -264,7 +267,8 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             },
-            onCallEnded = { voiceCallManager.stop() }
+            onCallEnded = { voiceCallManager.stop() },
+            onGroupSelected = { members -> wakeGroupMembers(members) }
         )
         // Startup must never wait for network, WebView, or an online account.
         // Local data is loaded defensively: damaged/legacy preferences fall
@@ -317,10 +321,10 @@ class MainActivity : ComponentActivity() {
                         val isTelemetryTab = selectedHomeTab == HomeTab.MONITOR
                         refreshTelemetry(probeNetwork = telemetry.museOnline == null, checkCookies = true)
                         if (selectedHomeTab == HomeTab.GROUP_ROOM) {
-                            // Hemat RAM: opening the group only refreshes the
-                            // roster. Accounts wake when tagged, called, or
-                            // explicitly woken one by one.
+                            // Selecting/opening a group activates every
+                            // member, staged by wakeGroupMembers for RAM.
                             refreshGroupRoom()
+                            groupRoom.wakeActiveGroup()
                         }
                         if (isTelemetryTab) {
                             while (activeAccountId == null && selectedHomeTab == HomeTab.MONITOR) {
@@ -497,7 +501,7 @@ class MainActivity : ComponentActivity() {
                             importBackupLauncher.launch(arrayOf("application/json", "text/plain"))
                         },
                         onExportChat = {
-                            exportChatLauncher.launch("meja-grup-warkop-muse.txt")
+                            exportChatLauncher.launch("ruang-ngopi-warkop-muse.txt")
                         },
                         diagnosticsText = buildDiagnosticsText(),
                         onCopyDiagnostics = { copyDiagnostics() }
@@ -608,8 +612,7 @@ class MainActivity : ComponentActivity() {
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.warkop_muse_logo),
+                        com.museai.container.ui.WarkopLogoImage(
                             contentDescription = "Logo para Muse ngopi bareng di Warkop Muse",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
@@ -726,10 +729,21 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
+    private fun refreshWebViewProtection() {
+        webViewManager.protectedAccountIds =
+            groupRoom.members.map { it.account.id }.toSet()
+        webViewManager.pinnedAccountIds = buildSet {
+            activeAccountId?.let(::add)
+            addAll(groupRoom.activeDispatchAccountIds)
+            addAll(groupRoom.callMemberIds)
+        }
+    }
+
     private fun refreshGroupRoom() {
         val cookies = webViewManager.accountsWithCookies(accounts.map { it.id })
         cookieAccountIds = cookies
         groupRoom.syncAccounts(accounts, cookies)
+        refreshWebViewProtection()
     }
 
     private fun cancelAccountSleep(accountId: String) {
@@ -743,7 +757,8 @@ class MainActivity : ComponentActivity() {
             sleepJobs.remove(accountId)
             val stillNeeded = activeAccountId == accountId ||
                 accountId in groupRoom.activeDispatchAccountIds ||
-                accountId in groupRoom.callMemberIds
+                accountId in groupRoom.callMemberIds ||
+                groupRoom.members.any { it.account.id == accountId }
             if (!stillNeeded) {
                 // Profile cookies survive; only the live WebView is freed.
                 webViewManager.destroyWebView(accountId, clearCache = false)
@@ -752,21 +767,76 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun wakeGroupMembers(members: List<RoomMember>) {
+        groupWakeJob?.cancel()
+        refreshWebViewProtection()
+        if (members.isEmpty()) return
+        members.forEach { cancelAccountSleep(it.account.id) }
+        groupWakeJob = lifecycleScope.launch {
+            // Wake in small batches. Every member is attempted; when the
+            // group is larger than the warm-WebView budget, earlier members
+            // rotate out only after proving ready and stay prioritized for
+            // dispatch instead of being silently skipped.
+            val batchSize = maxWarmWebViews.coerceIn(1, 2)
+            members.chunked(batchSize).forEach { batch ->
+                batch.forEach { member ->
+                    groupRoom.setMemberWakeStatus(
+                        member.account.id,
+                        if (member.hasSavedCookie) "Menyiapkan" else "Belum login"
+                    )
+                }
+                val results = batch.map { member ->
+                    async {
+                        if (!member.hasSavedCookie) {
+                            member to false
+                        } else {
+                            groupRoom.markUnreadSuppressed(member.account.id, 15_000L)
+                            member to spaceWebViewBridge.warmAccount(member)
+                        }
+                    }
+                }.awaitAll()
+                results.forEach { (member, ready) ->
+                    groupRoom.setMemberWakeStatus(
+                        member.account.id,
+                        when {
+                            !member.hasSavedCookie -> "Belum login"
+                            ready && members.size > maxWarmWebViews -> "Siap • bergiliran"
+                            ready -> "Siap"
+                            else -> "Gagal • ketuk Bangunkan"
+                        }
+                    )
+                    if (ready) webViewManager.resetUnreadBaseline(member.account.id)
+                }
+                warmAccountIds = webViewManager.warmAccountIds
+                refreshWebViewProtection()
+            }
+        }
+    }
+
     private fun warmGroupRoomAgent(account: MuseAccount) {
         val member = groupRoom.members.firstOrNull { it.account.id == account.id } ?: return
-        if (!member.hasSavedCookie) return
+        if (!member.hasSavedCookie) {
+            groupRoom.setMemberWakeStatus(account.id, "Belum login")
+            return
+        }
         cancelAccountSleep(account.id)
-        groupRoom.markUnreadSuppressed(member.account.id, 10_000L)
+        groupRoom.setMemberWakeStatus(account.id, "Menyiapkan")
+        groupRoom.markUnreadSuppressed(member.account.id, 15_000L)
         lifecycleScope.launch {
-            spaceWebViewBridge.warmAccounts(listOf(member))
-            groupRoom.markUnreadSuppressed(member.account.id, 4_000L)
-            webViewManager.resetUnreadBaseline(member.account.id)
+            val ready = spaceWebViewBridge.warmAccount(member)
+            groupRoom.setMemberWakeStatus(
+                account.id,
+                if (ready) "Siap" else "Gagal • ketuk Bangunkan"
+            )
+            if (ready) webViewManager.resetUnreadBaseline(member.account.id)
             warmAccountIds = webViewManager.warmAccountIds
+            refreshWebViewProtection()
         }
     }
 
     private fun prepareAccountWebViewForSpace(account: MuseAccount): android.webkit.WebView {
         cancelAccountSleep(account.id)
+        refreshWebViewProtection()
         webViewManager.setAccountEventCallbacks(
             accountId = account.id,
             onIdentityDetected = { name ->
@@ -1130,6 +1200,10 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(MuseNotificationHelper.EXTRA_OPEN_GROUP, false) == true) {
             activeAccountId = null
             selectedHomeTab = HomeTab.GROUP_ROOM
+            if (::groupRoom.isInitialized) {
+                refreshGroupRoom()
+                groupRoom.wakeActiveGroup()
+            }
             return
         }
         val targetAccountId = intent?.getStringExtra(MuseNotificationHelper.EXTRA_ACCOUNT_ID) ?: return
@@ -1258,6 +1332,7 @@ class MainActivity : ComponentActivity() {
                 groupRoom.importBackupJson(group) { result ->
                     result.onSuccess { added ->
                         refreshGroupRoom()
+                        groupRoom.wakeActiveGroup()
                         Toast.makeText(
                             this@MainActivity,
                             "Backup diimpor • $added pesan grup baru",
@@ -1299,6 +1374,7 @@ class MainActivity : ComponentActivity() {
             appendLine("WebView: ${telemetry.webViewVersion}")
             appendLine("Multi-profile: ${if (webViewManager.isMultiProfileSupported) "didukung" else "tidak didukung"}")
             appendLine("Akun: ${accounts.size} • WebView hangat: ${webViewManager.warmCount}/$maxWarmWebViews")
+            appendLine("Grup aktif: ${groupRoom.config.safeRoomDisplayName} • ${groupRoom.members.size} anggota • ${groupRoom.groups.size} grup")
             appendLine("Data profil: ${formatBytesForDiagnostics(telemetry.profileStorageBytes)}")
             appendLine("Ruang bebas: ${"%.1f".format(telemetry.deviceFreeGb)} GB")
             appendLine("Splash: ${if (showWarkopSplash) "masih tampil" else "sudah hilang"} • batas ${SPLASH_HARD_TIMEOUT_MS} ms")

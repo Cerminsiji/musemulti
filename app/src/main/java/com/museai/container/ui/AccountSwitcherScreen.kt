@@ -131,7 +131,7 @@ private fun cardGradientColors(accentId: String): Pair<Color, Color> = when (Acc
 fun AccountSwitcherScreen(
     accounts: List<MuseAccount>,
     groupRoomContent: @Composable () -> Unit,
-    roomDisplayName: String = "Meja Grup Muse",
+    roomDisplayName: String = "Ruang Ngopi",
     selectedHomeTab: HomeTab,
     selectedFilter: AccountFilter,
     telemetry: HomeTelemetry,
@@ -483,8 +483,7 @@ private fun AccountsPage(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.warkop_muse_logo),
+                        WarkopLogoImage(
                             contentDescription = "Maskot Warkop Muse",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier

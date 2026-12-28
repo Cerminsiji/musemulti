@@ -133,8 +133,7 @@ fun SettingsPage(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.warkop_muse_logo),
+                            WarkopLogoImage(
                                 contentDescription = "Warkop Muse",
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier
@@ -498,7 +497,7 @@ fun SettingsPage(
                             Icon(Icons.Rounded.Backup, contentDescription = null, tint = MuseColors.Accent)
                             Column {
                                 Text("Backup Lokal", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = MuseColors.TextPrimary)
-                                Text("Konfigurasi akun + riwayat Meja Grup, tanpa password/cookie/token", style = MaterialTheme.typography.bodySmall, color = MuseColors.TextSecondary)
+                                Text("Konfigurasi akun + riwayat Ruang Ngopi, tanpa password/cookie/token", style = MaterialTheme.typography.bodySmall, color = MuseColors.TextSecondary)
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -517,7 +516,7 @@ fun SettingsPage(
                         }
                         Surface(onClick = onExportChat, shape = CircleShape, color = MuseColors.SurfaceSoft, border = BorderStroke(1.dp, MuseColors.BorderSubtle), modifier = Modifier.fillMaxWidth()) {
                             Box(modifier = Modifier.height(40.dp), contentAlignment = Alignment.Center) {
-                                Text("Ekspor Chat Meja Grup (.txt)", color = MuseColors.TextPrimary, style = MaterialTheme.typography.labelLarge)
+                                Text("Ekspor Chat Ruang Ngopi (.txt)", color = MuseColors.TextPrimary, style = MaterialTheme.typography.labelLarge)
                             }
                         }
                     }

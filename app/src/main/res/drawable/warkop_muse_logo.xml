@@ -1,47 +1,59 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="240dp"
-    android:height="240dp"
-    android:viewportWidth="240"
-    android:viewportHeight="240">
-    <!-- Warkop sign background -->
+    android:width="240dp" android:height="240dp"
+    android:viewportWidth="240" android:viewportHeight="240">
     <path android:fillColor="#075E3D" android:pathData="M0,0h240v240h-240z" />
-    <!-- Back Muse -->
-    <path android:fillColor="#FFF1DC" android:strokeColor="#4A2C14" android:strokeWidth="5"
-        android:pathData="M82,112c0,-42 16,-70 38,-70s38,28 38,70c0,28 -14,42 -38,42s-38,-14 -38,-42z" />
-    <path android:fillColor="#FFF8EC" android:strokeColor="#4A2C14" android:strokeWidth="4"
-        android:pathData="M94,98c0,-20 10,-32 26,-32s26,12 26,32c0,18 -10,28 -26,28s-26,-10 -26,-28z" />
-    <path android:fillColor="#4A2C14" android:pathData="M108,96m-4,0a4,4 0,1 1,8 0a4,4 0,1 1,-8 0M132,96m-4,0a4,4 0,1 1,8 0a4,4 0,1 1,-8 0" />
-    <path android:strokeColor="#4A2C14" android:strokeWidth="4" android:strokeLineCap="round"
-        android:pathData="M112,108c5,5 11,5 16,0" />
-    <!-- Left Muse -->
-    <path android:fillColor="#FFF1DC" android:strokeColor="#4A2C14" android:strokeWidth="5"
-        android:pathData="M22,176c0,-48 16,-82 42,-82s42,34 42,82c0,26 -16,40 -42,40s-42,-14 -42,-40z" />
-    <path android:fillColor="#FFF8EC" android:strokeColor="#4A2C14" android:strokeWidth="4"
-        android:pathData="M40,132c0,-20 10,-32 26,-32s26,12 26,32c0,18 -10,28 -26,28s-26,-10 -26,-28z" />
-    <path android:fillColor="#4A2C14" android:pathData="M56,130m-4,0a4,4 0,1 1,8 0a4,4 0,1 1,-8 0M78,130m-4,0a4,4 0,1 1,8 0a4,4 0,1 1,-8 0" />
-    <path android:strokeColor="#4A2C14" android:strokeWidth="4" android:strokeLineCap="round"
-        android:pathData="M60,142c5,5 10,5 15,0" />
-    <!-- Right Muse -->
-    <path android:fillColor="#FFF1DC" android:strokeColor="#4A2C14" android:strokeWidth="5"
-        android:pathData="M134,176c0,-48 16,-82 42,-82s42,34 42,82c0,26 -16,40 -42,40s-42,-14 -42,-40z" />
-    <path android:fillColor="#FFF8EC" android:strokeColor="#4A2C14" android:strokeWidth="4"
-        android:pathData="M152,132c0,-20 10,-32 26,-32s26,12 26,32c0,18 -10,28 -26,28s-26,-10 -26,-28z" />
-    <path android:fillColor="#4A2C14" android:pathData="M168,130m-4,0a4,4 0,1 1,8 0a4,4 0,1 1,-8 0M190,130m-4,0a4,4 0,1 1,8 0a4,4 0,1 1,-8 0" />
-    <path android:strokeColor="#4A2C14" android:strokeWidth="4" android:strokeLineCap="round"
-        android:pathData="M172,142c5,5 10,5 15,0" />
-    <!-- Table -->
-    <path android:fillColor="#B45309" android:strokeColor="#4A2C14" android:strokeWidth="4"
-        android:pathData="M68,178c18,-10 86,-10 104,0c4,8 -8,14 -52,14s-56,-6 -52,-14z" />
-    <path android:strokeColor="#7C3F16" android:strokeWidth="7" android:strokeLineCap="round"
-        android:pathData="M92,190l-6,30M120,192v28M148,190l6,30" />
-    <!-- Cups -->
+    <!-- Awning and stall -->
+    <path android:fillColor="#0B7A4B" android:strokeColor="#3B2412" android:strokeWidth="4"
+        android:pathData="M18,28h204l-10,34H28z" />
+    <path android:fillColor="#FFF1DC" android:pathData="M28,62c8,12 24,12 32,0c8,12 24,12 32,0c8,12 24,12 32,0c8,12 24,12 32,0c8,12 24,12 32,0c8,12 16,10 24,0l-2,12H30z" />
+    <path android:fillColor="#8A5427" android:pathData="M28,76h184v92H28z" />
+    <!-- Keeper Muse behind counter -->
+    <path android:fillColor="#FFF1DC" android:strokeColor="#4A2C14" android:strokeWidth="4"
+        android:pathData="M76,132c0,-34 12,-56 32,-56s32,22 32,56v20H76z" />
+    <path android:fillColor="#FFF8EC" android:strokeColor="#4A2C14" android:strokeWidth="3"
+        android:pathData="M88,116c0,-16 8,-26 20,-26s20,10 20,26s-8,24 -20,24s-20,-8 -20,-24z" />
+    <path android:fillColor="#0B7A4B" android:pathData="M88,140h40l4,28H84z" />
+    <path android:fillColor="#4A2C14" android:pathData="M99,114m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0M117,114m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0" />
+    <path android:strokeColor="#4A2C14" android:strokeWidth="3" android:strokeLineCap="round" android:pathData="M101,126c4,4 10,4 14,0" />
+    <!-- Two discussing Muses behind/right -->
+    <path android:fillColor="#FFF1DC" android:strokeColor="#4A2C14" android:strokeWidth="4"
+        android:pathData="M140,136c0,-30 11,-50 29,-50s29,20 29,50v18h-58z" />
+    <path android:fillColor="#FFF8EC" android:strokeColor="#4A2C14" android:strokeWidth="3"
+        android:pathData="M151,120c0,-14 7,-23 18,-23s18,9 18,23s-7,21 -18,21s-18,-7 -18,-21z" />
+    <path android:strokeColor="#B87314" android:strokeWidth="5" android:pathData="M150,104c12,-7 26,-7 38,0" />
+    <path android:fillColor="#4A2C14" android:pathData="M161,118m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0M177,118m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0" />
+    <path android:fillColor="#FFF1DC" android:strokeColor="#4A2C14" android:strokeWidth="4"
+        android:pathData="M188,140c0,-25 9,-42 24,-42s24,17 24,42v14h-48z" />
+    <path android:fillColor="#FFF8EC" android:strokeColor="#4A2C14" android:strokeWidth="3"
+        android:pathData="M197,126c0,-12 6,-19 15,-19s15,7 15,19s-6,17 -15,17s-15,-5 -15,-17z" />
+    <path android:strokeColor="#0B7A4B" android:strokeWidth="5" android:pathData="M196,112c10,-6 22,-6 32,0" />
+    <!-- Counter -->
+    <path android:fillColor="#B87314" android:strokeColor="#4A2C14" android:strokeWidth="4"
+        android:pathData="M18,154h204v18H18zM30,172h180v48H30z" />
+    <path android:strokeColor="#7C3F16" android:strokeWidth="3" android:pathData="M62,172v48M102,172v48M142,172v48M182,172v48" />
+    <!-- Speech bubbles -->
+    <path android:fillColor="#FFFFFF" android:strokeColor="#4A2C14" android:strokeWidth="3"
+        android:pathData="M58,132c0,-10 10,-17 22,-17s22,7 22,17s-10,17 -22,17c-3,0 -6,-1 -9,-2l-10,7l3,-10c-4,-3 -6,-7 -6,-12z" />
+    <path android:fillColor="#FFFFFF" android:strokeColor="#4A2C14" android:strokeWidth="3"
+        android:pathData="M122,142c0,-9 9,-15 19,-15s19,6 19,15s-9,15 -19,15c-3,0 -5,0 -8,-1l-8,6l2,-8c-3,-3 -5,-7 -5,-12z" />
+    <!-- Two coffee Muses in front -->
+    <path android:fillColor="#FFF1DC" android:strokeColor="#4A2C14" android:strokeWidth="4"
+        android:pathData="M18,222c0,-38 13,-64 36,-64s36,26 36,64z" />
+    <path android:fillColor="#FFF8EC" android:strokeColor="#4A2C14" android:strokeWidth="3"
+        android:pathData="M32,194c0,-15 8,-25 22,-25s22,10 22,25s-8,22 -22,22s-22,-7 -22,-22z" />
+    <path android:fillColor="#0B7A4B" android:pathData="M31,176c8,-10 36,-10 46,0c-8,6 -38,6 -46,0z" />
+    <path android:fillColor="#FFF1DC" android:strokeColor="#4A2C14" android:strokeWidth="4"
+        android:pathData="M150,222c0,-38 13,-64 36,-64s36,26 36,64z" />
+    <path android:fillColor="#FFF8EC" android:strokeColor="#4A2C14" android:strokeWidth="3"
+        android:pathData="M164,194c0,-15 8,-25 22,-25s22,10 22,25s-8,22 -22,22s-22,-7 -22,-22z" />
+    <path android:fillColor="#B87314" android:pathData="M163,210h46v12h-46z" />
+    <path android:fillColor="#4A2C14" android:pathData="M45,192m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0M63,192m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0M177,192m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0M195,192m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0" />
+    <!-- Table and cups -->
+    <path android:fillColor="#8A5427" android:strokeColor="#4A2C14" android:strokeWidth="3"
+        android:pathData="M82,204c12,-7 64,-7 76,0c2,6 -14,10 -38,10s-40,-4 -38,-10z" />
+    <path android:strokeColor="#7C3F16" android:strokeWidth="5" android:strokeLineCap="round" android:pathData="M104,214l-5,18M120,215v17M136,214l5,18" />
     <path android:fillColor="#D97706" android:strokeColor="#4A2C14" android:strokeWidth="3"
-        android:pathData="M82,154h30l-4,22h-22zM128,154h30l-4,22h-22zM105,124h30l-4,22h-22z" />
-    <path android:fillColor="#4A2C14" android:pathData="M85,158h24l-1,5h-22zM131,158h24l-1,5h-22zM108,128h24l-1,5h-22z" />
-    <!-- Steam -->
-    <path android:strokeColor="#FFF6E8" android:strokeWidth="4" android:strokeLineCap="round"
-        android:pathData="M92,146c-4,-6 4,-8 0,-14M104,146c-4,-6 4,-8 0,-14M140,146c-4,-6 4,-8 0,-14M152,146c-4,-6 4,-8 0,-14M116,116c-4,-6 4,-8 0,-14M128,116c-4,-6 4,-8 0,-14" />
-    <!-- Coffee beans -->
-    <path android:fillColor="#D97706" android:pathData="M38,224m-7,0a7,5 0,1 1,14 0a7,5 0,1 1,-14 0M202,224m-7,0a7,5 0,1 1,14 0a7,5 0,1 1,-14 0" />
+        android:pathData="M88,188h24l-3,16H91zM128,188h24l-3,16h-18z" />
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="3" android:strokeLineCap="round" android:pathData="M96,182c-3,-5 3,-7 0,-12M136,182c-3,-5 3,-7 0,-12" />
 </vector>
