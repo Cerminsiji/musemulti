@@ -242,6 +242,8 @@ fun AccountSwitcherScreen(
                         onCheckUpdateClick = onCheckUpdateClick,
                         onFilterSelected = onFilterSelected,
                         onRefreshTelemetry = onRefreshTelemetry,
+                        groupMemberIds = groupMemberIds,
+                        memberWakeStatuses = memberWakeStatuses,
                         onInspectAccount = { inspectingAccountId = it.id },
                         onOpenAccount = onOpenAccount,
                         onAddAccountClick = onAddAccountClick,
@@ -333,7 +335,6 @@ fun AccountSwitcherScreen(
                 totalUnread = totalUnread,
                 hasUpdateAvailable = availableUpdate != null,
                 onTabSelected = onHomeTabSelected,
-                onAddClick = onAddAccountClick,
                 modifier = Modifier.align(Alignment.BottomCenter)
             )
         }
@@ -445,6 +446,8 @@ private fun AccountsPage(
     onCheckUpdateClick: () -> Unit,
     onFilterSelected: (AccountFilter) -> Unit,
     onRefreshTelemetry: () -> Unit,
+    groupMemberIds: Set<String> = emptySet(),
+    memberWakeStatuses: Map<String, String> = emptyMap(),
     onInspectAccount: (MuseAccount) -> Unit,
     onOpenAccount: (MuseAccount) -> Unit,
     onAddAccountClick: () -> Unit,
@@ -455,14 +458,22 @@ private fun AccountsPage(
     var accountSortName by rememberSaveable { mutableStateOf(AccountSort.PINNED_FIRST.name) }
     val accountSort = AccountSort.entries.firstOrNull { it.name == accountSortName }
         ?: AccountSort.PINNED_FIRST
-    val activeCount = remember(accounts) { accounts.count { it.status == AccountStatus.ACTIVE } }
-    val newCount = remember(accounts) { accounts.count { it.status == AccountStatus.NEW } }
-    val filteredAccounts = remember(accounts, selectedFilter, searchQuery, accountSort) {
+    val activeCount = remember(accounts, groupMemberIds) {
+        accounts.count { it.id in groupMemberIds }
+    }
+    val newCount = remember(accounts, groupMemberIds) {
+        accounts.count { it.id !in groupMemberIds }
+    }
+    val filteredAccounts = remember(
+        accounts, selectedFilter, searchQuery, accountSort, groupMemberIds
+    ) {
         val query = searchQuery.trim().lowercase(Locale.ROOT)
         val base = when (selectedFilter) {
             AccountFilter.ALL -> accounts
-            AccountFilter.ACTIVE -> accounts.filter { it.status == AccountStatus.ACTIVE }
-            AccountFilter.NEW -> accounts.filter { it.status == AccountStatus.NEW }
+            // Aktif grup = anggota grup Ruang Ngopi aktif saja.
+            AccountFilter.ACTIVE -> accounts.filter { it.id in groupMemberIds }
+            // Tidur = di luar grup aktif, wajib tidur.
+            AccountFilter.NEW -> accounts.filter { it.id !in groupMemberIds }
             AccountFilter.PINNED -> accounts.filter { it.isPinned }
         }.filter { account ->
             query.isBlank() ||
@@ -483,42 +494,10 @@ private fun AccountsPage(
         }
     }
 
-    var frontIndex by remember { mutableIntStateOf(0) }
-    val haptic = LocalHapticFeedback.current
-    val mascotWobble = remember { Animatable(0f) }
-
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(4_200L)
-            mascotWobble.animateTo(1f, tween(durationMillis = 150))
-            mascotWobble.animateTo(-0.75f, tween(durationMillis = 180))
-            mascotWobble.animateTo(0.5f, tween(durationMillis = 150))
-            mascotWobble.animateTo(0f, tween(durationMillis = 240))
-        }
-    }
-
-    LaunchedEffect(filteredAccounts.size) {
-        if (filteredAccounts.isEmpty()) {
-            frontIndex = 0
-        } else if (frontIndex >= filteredAccounts.size) {
-            frontIndex = 0
-        }
-    }
-
-    fun selectCardIndex(nextIndex: Int) {
-        if (filteredAccounts.isEmpty()) return
-        val wrapped = ((nextIndex % filteredAccounts.size) + filteredAccounts.size) % filteredAccounts.size
-        if (wrapped != frontIndex) {
-            frontIndex = wrapped
-            CardSoundEffects.playCardSwap()
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        }
-    }
-
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 112.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentPadding = PaddingValues(bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         // Clean airy header with large transparent 3-mascot PNG trio
         item(key = "cards_header", contentType = "header") {
@@ -543,20 +522,14 @@ private fun AccountsPage(
                             contentDescription = "Maskot Warkop Muse",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
-                                .height(44.dp)
-                                .width(88.dp)
-                                .graphicsLayer {
-                                    val pulse = abs(mascotWobble.value)
-                                    scaleX = 1f + pulse * 0.04f
-                                    scaleY = 1f - pulse * 0.02f
-                                    rotationZ = mascotWobble.value * 1.7f
-                                }
+                                .height(34.dp)
+                                .width(68.dp)
                         )
 
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = "Warkop Muse",
-                                style = MaterialTheme.typography.headlineSmall.copy(fontSize = 21.sp),
+                                style = MaterialTheme.typography.headlineSmall.copy(fontSize = 19.sp),
                                 color = MuseColors.TextPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -631,15 +604,26 @@ private fun AccountsPage(
                         Surface(
                             onClick = onAddAccountClick,
                             shape = CircleShape,
-                            color = MuseColors.SurfaceWhite,
-                            border = BorderStroke(1.dp, MuseColors.BorderSubtle)
+                            color = MuseColors.Accent
                         ) {
-                            Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
+                            Row(
+                                modifier = Modifier.padding(
+                                    horizontal = 13.dp, vertical = 9.dp
+                                ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Add,
-                                    contentDescription = "Tambah akun",
-                                    tint = MuseColors.Accent,
-                                    modifier = Modifier.size(20.dp)
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Text(
+                                    "+ Akun",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -696,7 +680,7 @@ private fun AccountsPage(
                     value = searchQuery,
                     onValueChange = { searchQuery = it.take(80) },
                     singleLine = true,
-                    placeholder = { Text("Cari nama akun...") },
+                    placeholder = { Text("Cari akun") },
                     leadingIcon = {
                         Icon(Icons.Rounded.Search, contentDescription = null, tint = MuseColors.TextMuted)
                     },
@@ -752,81 +736,132 @@ private fun AccountsPage(
                 }
             }
         } else {
-            // Swipeable stacked wallet card deck (gradient + frosted blur + swap sound)
-            item(key = "card_deck", contentType = "card_deck") {
-                SwipeableAccountCardDeck(
-                    accounts = filteredAccounts,
-                    frontIndex = frontIndex.coerceIn(0, filteredAccounts.lastIndex),
-                    warmAccountIds = warmAccountIds,
-                    onSwipeNext = { selectCardIndex(frontIndex + 1) },
-                    onSwipePrev = { selectCardIndex(frontIndex - 1) },
-                    onSelectIndex = { selectCardIndex(it) },
-                    onInspectFront = { onInspectAccount(it) },
-                    onEnterAccount = { onOpenAccount(it) },
-                    onEditAvatar = { onEditAvatar(it) },
-                    modifier = Modifier.padding(horizontal = 20.dp)
+            item(key = "list_label", contentType = "section_label") {
+                Text(
+                    text = "AKUN (${filteredAccounts.size})",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        letterSpacing = 0.6.sp
+                    ),
+                    color = MuseColors.TextMuted,
+                    modifier = Modifier.padding(horizontal = 22.dp)
                 )
             }
+            items(
+                items = filteredAccounts,
+                key = { it.id },
+                contentType = { "account_row" }
+            ) { account ->
+                CompactAccountRow(
+                    account = account,
+                    isGroupMember = account.id in groupMemberIds,
+                    isWarmInRam = account.id in warmAccountIds,
+                    wakeStatus = memberWakeStatuses[account.id] ?: "",
+                    onRowClick = { onInspectAccount(account) },
+                    onEnterClick = { onOpenAccount(account) },
+                    onTogglePin = { onTogglePinAccount(account) },
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+            }
+        }
+    }
+}
 
-            // Section header for clean quick-jump list (matches "LAST ACTIONS" / "Subscriptions")
-            item(key = "list_label", contentType = "section_label") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 22.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+
+@Composable
+private fun CompactAccountRow(
+    account: MuseAccount,
+    isGroupMember: Boolean,
+    isWarmInRam: Boolean,
+    wakeStatus: String,
+    onRowClick: () -> Unit,
+    onEnterClick: () -> Unit,
+    onTogglePin: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val statusText = when {
+        !isGroupMember -> "Tidur wajib • di luar grup aktif"
+        wakeStatus.isNotBlank() -> wakeStatus
+        isWarmInRam -> "Aktif grup • siap"
+        else -> "Aktif grup • antre bangun"
+    }
+    val weekly = account.usageQuota?.weeklyUsedPercent?.let { used ->
+        "Weekly sisa ${(100 - used).coerceIn(0, 100)}%"
+    }
+    val reset = account.usageQuota?.weeklyResetText
+        ?.takeIf { it.isNotBlank() }?.let { "reset $it" }
+    EditorialCard(
+        onClick = onRowClick,
+        shape = RoundedCornerShape(16.dp),
+        containerColor = MuseColors.SurfaceWhite,
+        borderColor = MuseColors.BorderSubtle,
+        borderWidth = 1.dp,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            AccountAvatar(
+                account = account, size = 40.dp,
+                showLiveDot = isGroupMember && isWarmInRam
+            )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    account.label,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontSize = 14.sp, fontWeight = FontWeight.Bold
+                    ),
+                    color = MuseColors.TextPrimary,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    statusText,
+                    fontSize = 11.sp,
+                    color = if (isGroupMember) {
+                        MuseColors.StatusLiveText
+                    } else {
+                        MuseColors.TextMuted
+                    },
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                val quotaLine = listOfNotNull(weekly, reset).joinToString(" • ")
+                if (quotaLine.isNotBlank()) {
                     Text(
-                        text = "SEMUA KARTU (${filteredAccounts.size})",
-                        style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.6.sp),
-                        color = MuseColors.TextMuted
-                    )
-                    Text(
-                        text = "Geser kartu ke kiri atau kanan",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MuseColors.TextMuted
+                        quotaLine, fontSize = 10.sp,
+                        color = MuseColors.TextMuted,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
                 }
             }
-
-            // Compact 3-column mini-card grid so user never has to scroll far
-            val miniGridRows = filteredAccounts.withIndex().toList().chunked(3)
-            items(
-                items = miniGridRows,
-                key = { row -> "mini_row_" + row.joinToString("_") { it.value.id } },
-                contentType = { "mini_grid_row" }
-            ) { rowItems ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    rowItems.forEach { indexed ->
-                        val index = indexed.index
-                        val account = indexed.value
-                        val isSelected = index == frontIndex
-                        val isWarm = account.id in warmAccountIds
-                        CompactMiniAccountTile(
-                            account = account,
-                            isFrontCard = isSelected,
-                            isWarmInRam = isWarm,
-                            onTileClick = {
-                                if (!isSelected) {
-                                    selectCardIndex(index)
-                                } else {
-                                    onInspectAccount(account)
-                                }
-                            },
-                            onEnterClick = { onOpenAccount(account) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    repeat(3 - rowItems.size) {
-                        Spacer(modifier = Modifier.weight(1f))
-                    }
-                }
+            Icon(
+                imageVector = Icons.Rounded.PushPin,
+                contentDescription = if (account.isPinned) {
+                    "Lepas pin ${account.label}"
+                } else {
+                    "Pin ${account.label}"
+                },
+                tint = if (account.isPinned) {
+                    MuseColors.Accent
+                } else {
+                    MuseColors.TextMuted
+                },
+                modifier = Modifier
+                    .size(20.dp)
+                    .clickable(onClick = onTogglePin)
+                    .padding(2.dp)
+            )
+            Surface(
+                onClick = onEnterClick,
+                shape = CircleShape,
+                color = MuseColors.Accent
+            ) {
+                Text(
+                    "Masuk", color = Color.White,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    maxLines = 1
+                )
             }
         }
     }
@@ -2001,7 +2036,6 @@ private fun EditorialBottomNavBar(
     totalUnread: Int,
     hasUpdateAvailable: Boolean,
     onTabSelected: (HomeTab) -> Unit,
-    onAddClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -2024,51 +2058,38 @@ private fun EditorialBottomNavBar(
                 label = "Akun",
                 selected = selectedTab == HomeTab.ACCOUNTS,
                 badgeCount = totalUnread,
-                onClick = { onTabSelected(HomeTab.ACCOUNTS) }
+                onClick = { onTabSelected(HomeTab.ACCOUNTS) },
+                modifier = Modifier.weight(1f)
             )
             BottomNavIconItem(
                 icon = Icons.Rounded.QueryStats,
                 label = "Monitor",
                 selected = selectedTab == HomeTab.MONITOR,
-                onClick = { onTabSelected(HomeTab.MONITOR) }
+                onClick = { onTabSelected(HomeTab.MONITOR) },
+                modifier = Modifier.weight(1f)
             )
-
-            Surface(
-                onClick = onAddClick,
-                shape = CircleShape,
-                color = MuseColors.Accent,
-                modifier = Modifier
-                    .width(48.dp)
-                    .height(40.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = "Tambah Akun",
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
 
             BottomNavIconItem(
                 icon = Icons.Rounded.Groups,
-                label = roomDisplayName.take(12),
+                label = "Ruang Ngopi",
                 selected = selectedTab == HomeTab.GROUP_ROOM,
-                onClick = { onTabSelected(HomeTab.GROUP_ROOM) }
+                onClick = { onTabSelected(HomeTab.GROUP_ROOM) },
+                modifier = Modifier.weight(1f)
             )
             BottomNavIconItem(
                 icon = Icons.Rounded.Groups,
                 label = "Tim",
                 selected = selectedTab == HomeTab.TEAM,
-                onClick = { onTabSelected(HomeTab.TEAM) }
+                onClick = { onTabSelected(HomeTab.TEAM) },
+                modifier = Modifier.weight(1f)
             )
             BottomNavIconItem(
                 icon = Icons.Rounded.Settings,
                 label = "Pengaturan",
                 selected = selectedTab == HomeTab.SETTINGS,
                 badgeCount = if (hasUpdateAvailable) 1 else 0,
-                onClick = { onTabSelected(HomeTab.SETTINGS) }
+                onClick = { onTabSelected(HomeTab.SETTINGS) },
+                modifier = Modifier.weight(1f)
             )
         }
     }
@@ -2080,12 +2101,12 @@ private fun BottomNavIconItem(
     label: String,
     selected: Boolean,
     badgeCount: Int = 0,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val tint = if (selected) MuseColors.NavIconActive else MuseColors.NavIconInactive
     Box(
-        modifier = Modifier
-            .width(48.dp)
+        modifier = modifier
             .height(48.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(if (selected) Color.White.copy(alpha = 0.12f) else Color.Transparent)
@@ -2127,8 +2148,7 @@ private fun BottomNavIconItem(
 @Composable
 internal fun LightPageHeader(
     title: String,
-    onRefresh: () -> Unit,
-    onAddClick: () -> Unit
+    onRefresh: () -> Unit
 ) {
     Row(
         modifier = Modifier
@@ -2162,24 +2182,7 @@ internal fun LightPageHeader(
                     )
                 }
             }
-            Surface(
-                onClick = onAddClick,
-                shape = CircleShape,
-                color = MuseColors.SurfaceWhite,
-                border = BorderStroke(1.dp, MuseColors.BorderSubtle)
-            ) {
-                Box(
-                    modifier = Modifier.size(42.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = "Tambah akun",
-                        tint = MuseColors.Accent,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
+
         }
     }
 }

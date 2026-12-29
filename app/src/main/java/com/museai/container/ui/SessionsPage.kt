@@ -53,8 +53,7 @@ fun SessionsPage(
         item(key = "sessions_header", contentType = "header") {
             LightPageHeader(
                 title = "Sesi & RAM",
-                onRefresh = onRefreshTelemetry,
-                onAddClick = onAddAccountClick
+                onRefresh = onRefreshTelemetry
             )
         }
 

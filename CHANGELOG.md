@@ -9,6 +9,7 @@
 - Update ambigu atau konflik masuk antrean konfirmasi, tidak mengubah papan diam-diam.
 - Satu Meja disederhanakan jadi satu papan otomatis; pengaturan tim terpisah.
 - Notifikasi blocker menampilkan frasa lengkap dan membuka papan terkait.
+- Tombol tambah akun pindah ke header tab Akun; daftar akun ringkas mudah dipindai.
 
 ## 1.9.0
 

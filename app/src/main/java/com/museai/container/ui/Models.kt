@@ -4,14 +4,14 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 
 enum class AccountStatus(val label: String) {
-    ACTIVE("Aktif"),
+    ACTIVE("Aktif grup"),
     NEW("Baru")
 }
 
 enum class AccountFilter(val label: String) {
     ALL("Semua"),
-    ACTIVE("Aktif"),
-    NEW("Baru"),
+    ACTIVE("Aktif grup"),
+    NEW("Tidur"),
     PINNED("Pin")
 }
 

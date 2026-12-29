@@ -81,8 +81,7 @@ fun MonitorPage(
         item(key = "monitor_header", contentType = "header") {
             LightPageHeader(
                 title = "Monitor",
-                onRefresh = onRefreshTelemetry,
-                onAddClick = onAddAccountClick
+                onRefresh = onRefreshTelemetry
             )
         }
 
