@@ -2138,7 +2138,7 @@ class MuseWebViewManager {
             val draft = WebViewRecoveryPolicy.sanitizeDraft(
                 (raw ?: "").trim('"')
                     .replace("\\n", "\n")
-                    .replace("\\"", "\"")
+                    .replace("\\\"", "\"")
             )
             if (draft.isNotBlank()) preservedDrafts[accountId] = draft
             reload()
