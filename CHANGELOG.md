@@ -7,6 +7,8 @@
 - Halaman blank setelah lama idle terdeteksi dan dipulihkan terkontrol.
 - Agen grup aktif dijaga bangun selama tugas berjalan; luar grup wajib tidur.
 - Update ambigu atau konflik masuk antrean konfirmasi, tidak mengubah papan diam-diam.
+- Satu Meja disederhanakan jadi satu papan otomatis; pengaturan tim terpisah.
+- Notifikasi blocker menampilkan frasa lengkap dan membuka papan terkait.
 
 ## 1.9.0
 

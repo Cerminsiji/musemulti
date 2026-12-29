@@ -383,4 +383,53 @@ class BoardAutoFillTest {
             ).isEmpty()
         )
     }
+
+    @Test fun blockerFullPhraseUpdatePapanAndNatural() {
+        // UPDATE PAPAN: full phrase before ';', slash/hyphen kept.
+        var state = BoardAutoFill.ingest(
+            TeamWorkspaceState(),
+            agentMsg(
+                "g1:agent:20", "a1", "Muse 1",
+                "UPDATE PAPAN: peran=Editor; status=Blocker; " +
+                    "blocker=paket Sabtu/long-form; handoff=-"
+            )
+        )
+        var notif = state.notifications.first {
+            it.kind == TeamNotifKind.BLOCKER
+        }
+        assertEquals("Blocker Muse 1", notif.title)
+        assertEquals("paket Sabtu/long-form", notif.body)
+        assertEquals("g1", notif.groupId)
+        assertTrue(notif.taskId.isNotBlank())
+
+        // Same blocker again (new message): no duplicate notification.
+        val countAfterFirst = state.notifications.count {
+            it.kind == TeamNotifKind.BLOCKER
+        }
+        state = BoardAutoFill.ingest(
+            state,
+            agentMsg(
+                "g1:agent:21", "a1", "Muse 1",
+                "UPDATE PAPAN: blocker=paket Sabtu/long-form"
+            )
+        )
+        assertEquals(
+            countAfterFirst,
+            state.notifications.count { it.kind == TeamNotifKind.BLOCKER }
+        )
+
+        // Natural language with digits and hyphen.
+        val natural = BoardAutoFill.ingest(
+            TeamWorkspaceState(),
+            agentMsg(
+                "g1:agent:22", "a1", "Muse 1",
+                "Blocker menunggu thumbnail 2-3 hari/long-form"
+            )
+        )
+        notif = natural.notifications.first {
+            it.kind == TeamNotifKind.BLOCKER
+        }
+        assertEquals("Blocker Muse 1", notif.title)
+        assertEquals("menunggu thumbnail 2-3 hari/long-form", notif.body)
+    }
 }

@@ -1693,6 +1693,24 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleNotificationIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(
+                MuseNotificationHelper.EXTRA_OPEN_TEAM_BOARD, false
+            ) == true
+        ) {
+            // Open the Satu Meja board of the notification's group.
+            val groupId = intent.getStringExtra(
+                MuseNotificationHelper.EXTRA_TEAM_GROUP_ID
+            ).orEmpty()
+            if (groupId.isNotBlank() && ::groupRoom.isInitialized &&
+                groupId != groupRoom.config.groupId
+            ) {
+                groupRoom.selectGroup(groupId)
+                refreshGroupRoom()
+            }
+            activeAccountId = null
+            selectedHomeTab = HomeTab.TEAM
+            return
+        }
         if (intent?.getBooleanExtra(MuseNotificationHelper.EXTRA_OPEN_GROUP, false) == true) {
             activeAccountId = null
             selectedHomeTab = HomeTab.GROUP_ROOM

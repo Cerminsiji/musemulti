@@ -225,7 +225,10 @@ data class TeamNotification(
     val body: String = "",
     val atEpochMs: Long = System.currentTimeMillis(),
     val read: Boolean = false,
-    val dedupeKey: String = ""
+    val dedupeKey: String = "",
+    /** Board group/task this notification opens when tapped. */
+    val groupId: String = "",
+    val taskId: String = ""
 )
 
 /** One auto-fill extraction, with its chat source, for the board UI. */
@@ -329,18 +332,29 @@ object TeamLogic {
         title: String,
         body: String = "",
         dedupeKey: String = "",
-        now: Long = System.currentTimeMillis()
+        now: Long = System.currentTimeMillis(),
+        groupId: String = "",
+        taskId: String = ""
     ): TeamWorkspaceState {
         if (dedupeKey.isNotBlank()) {
+            // Same blocker phrase never notifies twice within a day, even
+            // if the first one was already read.
+            val windowMs = if (kind == TeamNotifKind.BLOCKER) {
+                24 * 60 * 60 * 1000L
+            } else {
+                10 * 60 * 1000L
+            }
             val duplicate = state.notifications.any {
-                it.dedupeKey == dedupeKey && !it.read &&
-                    now - it.atEpochMs < 10 * 60 * 1000L
+                it.dedupeKey == dedupeKey &&
+                    (kind == TeamNotifKind.BLOCKER || !it.read) &&
+                    now - it.atEpochMs < windowMs
             }
             if (duplicate) return state
         }
         val notif = TeamNotification(
             kind = kind, title = title, body = body,
-            atEpochMs = now, dedupeKey = dedupeKey
+            atEpochMs = now, dedupeKey = dedupeKey,
+            groupId = groupId, taskId = taskId
         )
         return state.copy(notifications = (listOf(notif) + state.notifications).take(200))
     }
@@ -380,10 +394,16 @@ object TeamLogic {
         if (saved.status == TeamTaskStatus.BLOCKER &&
             existing?.status != TeamTaskStatus.BLOCKER
         ) {
+            // Full blocker phrase, never truncated to its last word:
+            // "Blocker Muse 1" / "paket Sabtu/long-form".
+            val phrase = saved.evidenceText.ifBlank { saved.description }
+                .ifBlank { saved.title }.trim()
             next = notify(
                 next, TeamNotifKind.BLOCKER,
-                "Blocker: ${task.title}", saved.description,
-                dedupeKey = "blocker:${task.id}", now = now
+                "Blocker $actor", phrase,
+                dedupeKey = "blocker:${saved.groupId}:${saved.id}:" +
+                    phrase.lowercase().replace(Regex("\\s+"), " "),
+                now = now, groupId = saved.groupId, taskId = saved.id
             )
         }
         return next
@@ -1701,6 +1721,7 @@ object TeamWorkspaceCodec {
                     put("title", n.title); put("body", n.body)
                     put("at", n.atEpochMs); put("read", n.read)
                     put("dedupeKey", n.dedupeKey)
+                    put("groupId", n.groupId); put("taskId", n.taskId)
                 })
             }
         })
@@ -1925,7 +1946,9 @@ object TeamWorkspaceCodec {
                     body = o.optString("body"),
                     atEpochMs = o.optLong("at"),
                     read = o.optBoolean("read"),
-                    dedupeKey = o.optString("dedupeKey")
+                    dedupeKey = o.optString("dedupeKey"),
+                    groupId = o.optString("groupId"),
+                    taskId = o.optString("taskId")
                 )
             }
         } ?: emptyList()

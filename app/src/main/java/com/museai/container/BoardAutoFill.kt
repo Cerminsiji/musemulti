@@ -288,10 +288,16 @@ object BoardAutoFill {
         if (listOf("blocker", "terhambat", "kendala", "mentok", "tertahan")
                 .any { lower.contains(it) }
         ) {
+            // Full phrase before any ';' (clauses already split there):
+            // keep slashes, hyphens and digits, e.g.
+            // "blocker paket Sabtu/long-form 2" -> "paket Sabtu/long-form 2".
             val reason = clause
-                .replace(Regex("(?i)^blocker[:\\s-]*"), "")
-                .replace(Regex("(?i)^(terhambat|kendala|mentok|tertahan)[:\\s-]*"), "")
-                .trim()
+                .replace(Regex("(?i)^.*?\\bblocker\\b\\s*[:=\\-]*\\s*"), "")
+                .replace(
+                    Regex("(?i)^(terhambat|kendala|mentok|tertahan)\\b\\s*[:=\\-]*\\s*"),
+                    ""
+                )
+                .trim().trim('.', ' ')
             val task = matchingTask(state, input.groupId, clause)
                 ?: senderActiveTask(state, input)
             result += Extraction(

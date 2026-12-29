@@ -74,8 +74,13 @@ import java.util.Date
 import java.util.Locale
 
 private enum class TeamTab(val label: String) {
-    TASKS("Tugas"), FILES("File"), CONNECTORS("Rak Konektor"),
-    DECISIONS("Keputusan"), PERMISSIONS("Izin"), NOTIFICATIONS("Notifikasi")
+    BOARD("Papan"), SETTINGS("Pengaturan Tim")
+}
+
+private enum class TeamSettingsTab(val label: String) {
+    CONNECTORS("Rak Konektor"), PERMISSIONS("Izin"),
+    FILES("File"), DECISIONS("Keputusan"),
+    NOTIFICATIONS("Notifikasi")
 }
 
 private fun fmtDate(epochMs: Long): String =
@@ -106,10 +111,12 @@ fun TeamWorkspacePage(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state = store.state
-    var tab by remember { mutableStateOf(TeamTab.TASKS) }
-    var actingAccountId by remember { mutableStateOf(TEAM_OWNER_ID) }
-    val actingLabel = if (actingAccountId == TEAM_OWNER_ID) TEAM_OWNER_LABEL
-    else accounts.firstOrNull { it.id == actingAccountId }?.label ?: actingAccountId
+    var tab by remember { mutableStateOf(TeamTab.BOARD) }
+    var settingsTab by remember { mutableStateOf(TeamSettingsTab.CONNECTORS) }
+    // No acting-as selector: the board fills itself from group chat and
+    // the owner only confirms/corrects ambiguous updates.
+    val actingAccountId = TEAM_OWNER_ID
+    val actingLabel = TEAM_OWNER_LABEL
     val accountLabels = remember(accounts) { accounts.associate { it.id to it.label } }
     val unread = state.notifications.count { !it.read }
 
@@ -125,85 +132,37 @@ fun TeamWorkspacePage(
             .statusBarsPadding()
             .padding(horizontal = 14.dp)
     ) {
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "Satu Meja",
-            style = MaterialTheme.typography.titleLarge.copy(
-                fontSize = 21.sp, fontWeight = FontWeight.Bold
-            ),
-            color = MuseColors.TextPrimary
-        )
-        Text(
-            "Papan grup aktif: $activeGroupName. Terisi otomatis dari " +
-                "Ruang Ngopi grup ini — tugas, peran, status, blocker, " +
-                "keputusan, file lokal, dan handoff diekstrak dari chat tim. " +
-                "Ganti grup, papannya ikut berganti.",
-            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-            color = MuseColors.TextSecondary
-        )
-        Spacer(Modifier.height(8.dp))
-
         val pendingCount = state.pendingConfirmations
             .count { it.groupId == activeGroupId }
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MuseColors.SurfaceWhite,
-            border = BorderStroke(1.dp, MuseColors.BorderSubtle),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
                 Text(
-                    "Terisi otomatis dari Ruang Ngopi • $activeGroupName",
-                    fontWeight = FontWeight.Bold, fontSize = 14.sp,
-                    color = MuseColors.TextPrimary
+                    "Satu Meja • $activeGroupName",
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontSize = 19.sp, fontWeight = FontWeight.Bold
+                    ),
+                    color = MuseColors.TextPrimary,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    "Anggota papan = anggota grup ini (${memberAccounts.size}). " +
-                        "File bersama tersimpan lokal di aplikasi ini. " +
-                        "Akun di luar grup aktif tidur wajib; pemilik tahap " +
-                        "di grup ini dijaga bangun selama tugas berjalan.",
+                    "Otomatis dari Ruang Ngopi" +
+                        if (pendingCount > 0) {
+                            " • $pendingCount perlu konfirmasi"
+                        } else {
+                            ""
+                        },
                     fontSize = 11.sp, color = MuseColors.TextSecondary
                 )
-                if (pendingCount > 0) {
-                    Text(
-                        "$pendingCount update ambigu/konflik menunggu " +
-                            "konfirmasi kamu di tab Tugas.",
-                        fontSize = 11.sp, fontWeight = FontWeight.Bold,
-                        color = MuseColors.StatusDangerText
-                    )
-                }
+            }
+            Chip("Papan", tab == TeamTab.BOARD) { tab = TeamTab.BOARD }
+            Spacer(Modifier.size(6.dp))
+            Chip("Pengaturan Tim", tab == TeamTab.SETTINGS) {
+                tab = TeamTab.SETTINGS
             }
         }
         Spacer(Modifier.height(8.dp))
 
-        // Acting-as selector: each Muse edits its own stage.
-        Row(
-            Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Bertindak sebagai:", fontSize = 11.sp, color = MuseColors.TextSecondary)
-            Chip(TEAM_OWNER_LABEL, actingAccountId == TEAM_OWNER_ID) {
-                actingAccountId = TEAM_OWNER_ID
-            }
-            memberAccounts.forEach { account ->
-                Chip(account.label, actingAccountId == account.id) {
-                    actingAccountId = account.id
-                }
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-
-        Row(
-            Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            TeamTab.entries.forEach { item ->
-                val label = if (item == TeamTab.NOTIFICATIONS && unread > 0)
-                    "${item.label} ($unread)" else item.label
-                Chip(label, tab == item) { tab = item }
-            }
-        }
         store.statusMessage?.let { message ->
             Spacer(Modifier.height(6.dp))
             Text(message, fontSize = 11.sp, color = MuseColors.AccentText)
@@ -212,24 +171,52 @@ fun TeamWorkspacePage(
 
         Box(Modifier.weight(1f)) {
             when (tab) {
-                TeamTab.TASKS -> TasksTab(
+                TeamTab.BOARD -> TasksTab(
                     store, memberAccounts, accountLabels, activeGroupId,
                     actingAccountId, actingLabel, ::toast,
                     warmAccountIds, recoveryStatuses
                 )
-                TeamTab.FILES -> FilesTab(
-                    store, activeGroupId, actingAccountId, actingLabel, ::toast
-                )
-                TeamTab.CONNECTORS -> ConnectorsTab(
-                    store, memberAccounts, actingAccountId, actingLabel, ::toast
-                )
-                TeamTab.DECISIONS -> DecisionsTab(
-                    store, activeGroupId, actingLabel, ::toast
-                )
-                TeamTab.PERMISSIONS -> PermissionsTab(
-                    store, memberAccounts, actingLabel, ::toast
-                )
-                TeamTab.NOTIFICATIONS -> NotificationsTab(store)
+                TeamTab.SETTINGS -> Column {
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        TeamSettingsTab.entries.forEach { item ->
+                            val label = if (
+                                item == TeamSettingsTab.NOTIFICATIONS &&
+                                unread > 0
+                            ) {
+                                "${item.label} ($unread)"
+                            } else {
+                                item.label
+                            }
+                            Chip(label, settingsTab == item) {
+                                settingsTab = item
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Box(Modifier.weight(1f)) {
+                        when (settingsTab) {
+                            TeamSettingsTab.CONNECTORS -> ConnectorsTab(
+                                store, memberAccounts, actingAccountId,
+                                actingLabel, ::toast
+                            )
+                            TeamSettingsTab.PERMISSIONS -> PermissionsTab(
+                                store, memberAccounts, actingLabel, ::toast
+                            )
+                            TeamSettingsTab.FILES -> FilesTab(
+                                store, activeGroupId, actingAccountId,
+                                actingLabel, ::toast
+                            )
+                            TeamSettingsTab.DECISIONS -> DecisionsTab(
+                                store, activeGroupId, actingLabel, ::toast
+                            )
+                            TeamSettingsTab.NOTIFICATIONS ->
+                                NotificationsTab(store)
+                        }
+                    }
+                }
             }
         }
         Spacer(Modifier.height(70.dp))
@@ -334,11 +321,6 @@ private fun ConfirmationQueueSection(
             fontWeight = FontWeight.Bold, fontSize = 15.sp,
             color = MuseColors.TextPrimary
         )
-        Text(
-            "Update ambigu/konflik dari chat tidak mengubah papan sebelum " +
-                "kamu terima.",
-            fontSize = 11.sp, color = MuseColors.TextSecondary
-        )
         pending.forEach { item ->
             Card {
                 Text(
@@ -411,20 +393,13 @@ private fun RoleCardsSection(
     recoveryStatuses: Map<String, String> = emptyMap()
 ) {
     val state = store.state
-    var editingAccountId by remember { mutableStateOf<String?>(null) }
-    var journalAccountId by remember { mutableStateOf<String?>(null) }
+    var expandedAccountId by remember { mutableStateOf<String?>(null) }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             "Kartu peran tim",
             fontWeight = FontWeight.Bold, fontSize = 15.sp,
             color = MuseColors.TextPrimary
-        )
-        Text(
-            "Peran dan jurnal terisi otomatis dari chat grup ini. " +
-                "Contoh: Muse 1 — Editor dan Pembuat Narasi. " +
-                "Aktif karena anggota grup aktif; di luar grup aktif tidur wajib.",
-            fontSize = 11.sp, color = MuseColors.TextSecondary
         )
         accounts.forEach { account ->
             val card = state.roleCards.firstOrNull {
@@ -509,112 +484,106 @@ private fun RoleCardsSection(
                         fontSize = 11.sp, color = MuseColors.TextSecondary
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SmallButton("Edit kartu peran") {
-                        editingAccountId = account.id
-                    }
-                    SmallButton("Tulis update jurnal") {
-                        journalAccountId = account.id
-                    }
-                }
-                card?.journal?.takeLast(5)?.reversed()?.forEach { entry ->
+                // History hidden behind a tap; no manual edit/journal path.
+                if (!card?.journal.isNullOrEmpty()) {
                     Text(
-                        "${fmtDate(entry.atEpochMs)} • ${entry.actor}: ${entry.detail}",
-                        fontSize = 10.sp, color = MuseColors.TextMuted
+                        if (expandedAccountId == account.id) {
+                            "Sembunyikan riwayat"
+                        } else {
+                            "Riwayat"
+                        },
+                        fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                        color = MuseColors.AccentText,
+                        modifier = Modifier.clickable {
+                            expandedAccountId =
+                                if (expandedAccountId == account.id) null
+                                else account.id
+                        }
                     )
+                    if (expandedAccountId == account.id) {
+                        card?.journal?.takeLast(8)?.reversed()
+                            ?.forEach { entry ->
+                                Text(
+                                    "${fmtDate(entry.atEpochMs)} • " +
+                                        "${entry.actor}: ${entry.detail}",
+                                    fontSize = 10.sp,
+                                    color = MuseColors.TextMuted
+                                )
+                            }
+                    }
                 }
             }
         }
     }
 
-    editingAccountId?.let { accountId ->
-        val account = accounts.firstOrNull { it.id == accountId }
-        val card = state.roleCards.firstOrNull { it.accountId == accountId }
-        var role by remember(accountId) { mutableStateOf(card?.role ?: "") }
-        var statusText by remember(accountId) {
-            mutableStateOf(card?.statusText ?: "")
-        }
-        AlertDialog(
-            onDismissRequest = { editingAccountId = null },
-            title = { Text("Kartu peran ${account?.label ?: ""}") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(role, { role = it },
-                        label = { Text("Peran (mis. Editor dan Pembuat Narasi)") },
-                        modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(statusText, { statusText = it },
-                        label = { Text("Status sekarang") },
-                        modifier = Modifier.fillMaxWidth())
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    store.mutate {
-                        TeamLogic.upsertRoleCard(
-                            it,
-                            TeamRoleCard(
-                                accountId = accountId,
-                                name = account?.label ?: accountId,
-                                role = role,
-                                statusText = statusText,
-                                lastUpdate = card?.lastUpdate ?: "",
-                                journal = card?.journal ?: emptyList(),
-                                groupId = activeGroupId,
-                                wakeStatus = card?.wakeStatus ?: "",
-                                heartbeatAtEpochMs = card?.heartbeatAtEpochMs ?: 0L
-                            ),
-                            actingLabel
-                        )
-                    }
-                    editingAccountId = null
-                    toast("Kartu peran tersimpan di papan.")
-                }) { Text("Simpan") }
-            },
-            dismissButton = {
-                TextButton(onClick = { editingAccountId = null }) { Text("Batal") }
-            }
-        )
-    }
+}
 
-    journalAccountId?.let { accountId ->
-        val account = accounts.firstOrNull { it.id == accountId }
-        val card = state.roleCards.firstOrNull { it.accountId == accountId }
-        var update by remember(accountId) { mutableStateOf("") }
-        var statusText by remember(accountId) {
-            mutableStateOf(card?.statusText ?: "")
-        }
-        AlertDialog(
-            onDismissRequest = { journalAccountId = null },
-            title = { Text("Update jurnal ${account?.label ?: ""}") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(statusText, { statusText = it },
-                        label = { Text("Status") },
-                        modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(update, { update = it },
-                        label = { Text("Hasil / file / receipt / blocker / handoff") },
-                        modifier = Modifier.fillMaxWidth())
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    store.mutate {
-                        TeamLogic.addJournalUpdate(
-                            it, accountId, account?.label ?: accountId,
-                            role = card?.role ?: "",
-                            statusText = statusText,
-                            update = update,
-                            groupId = activeGroupId
+
+@Composable
+private fun BoardSummarySections(
+    store: TeamWorkspaceStore,
+    activeGroupId: String
+) {
+    val state = store.state
+    val decisions = TeamLogic.boardDecisions(state, activeGroupId)
+        .filter { it.status == TeamDecisionStatus.ACTIVE }.take(3)
+    val files = TeamLogic.boardFiles(state, activeGroupId).take(5)
+    val notifications = state.notifications
+        .filter { it.groupId.isBlank() || it.groupId == activeGroupId }
+        .take(5)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (decisions.isNotEmpty()) {
+            Text(
+                "Keputusan terakhir", fontWeight = FontWeight.Bold,
+                fontSize = 15.sp, color = MuseColors.TextPrimary
+            )
+            decisions.forEach { decision ->
+                Card {
+                    Text(
+                        decision.title, fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp, color = MuseColors.TextPrimary
+                    )
+                    if (decision.body.isNotBlank()) {
+                        Text(
+                            decision.body, fontSize = 11.sp,
+                            color = MuseColors.TextSecondary, maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    journalAccountId = null
-                    toast("Update jurnal tercatat di papan Satu Meja.")
-                }) { Text("Simpan update") }
-            },
-            dismissButton = {
-                TextButton(onClick = { journalAccountId = null }) { Text("Batal") }
+                }
             }
-        )
+        }
+        if (files.isNotEmpty()) {
+            Text(
+                "File / bukti", fontWeight = FontWeight.Bold,
+                fontSize = 15.sp, color = MuseColors.TextPrimary
+            )
+            files.forEach { file ->
+                Text(
+                    "• ${file.name} v${file.activeVersion} • lokal",
+                    fontSize = 11.sp, color = MuseColors.TextPrimary
+                )
+            }
+        }
+        if (notifications.isNotEmpty()) {
+            Text(
+                "Notifikasi penting", fontWeight = FontWeight.Bold,
+                fontSize = 15.sp, color = MuseColors.TextPrimary
+            )
+            notifications.forEach { notif ->
+                Text(
+                    "• ${notif.title}" +
+                        if (notif.body.isNotBlank()) ": ${notif.body}" else "",
+                    fontSize = 11.sp,
+                    color = if (notif.read) {
+                        MuseColors.TextMuted
+                    } else {
+                        MuseColors.TextPrimary
+                    },
+                    maxLines = 2, overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
     }
 }
 
@@ -633,20 +602,10 @@ private fun TasksTab(
     recoveryStatuses: Map<String, String> = emptyMap()
 ) {
     val state = store.state
-    var search by remember { mutableStateOf("") }
-    var statusFilter by remember { mutableStateOf<TeamTaskStatus?>(null) }
     var editing by remember { mutableStateOf<TeamTask?>(null) }
-    var creating by remember { mutableStateOf(false) }
-    var workflowDialog by remember { mutableStateOf(false) }
-    var handoffTask by remember { mutableStateOf<TeamTask?>(null) }
     var historyTaskId by remember { mutableStateOf<String?>(null) }
 
-    val tasks = state.tasks.filter { task ->
-        task.groupId == activeGroupId &&
-            (statusFilter == null || task.status == statusFilter) &&
-            (search.isBlank() || task.title.contains(search, true) ||
-                task.description.contains(search, true))
-    }
+    val tasks = state.tasks.filter { it.groupId == activeGroupId }
 
     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
@@ -662,33 +621,16 @@ private fun TasksTab(
             SourceUpdatesSection(store, activeGroupId)
         }
         item {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
-            value = search, onValueChange = { search = it },
-            label = { Text("Cari tugas") }, singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-        Row(
-            Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Chip("Semua", statusFilter == null) { statusFilter = null }
-            TeamTaskStatus.entries.forEach { status ->
-                Chip(status.label, statusFilter == status) { statusFilter = status }
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            SmallButton("+ Tugas") { creating = true }
-            SmallButton("+ Workflow") { workflowDialog = true }
-        }
-        }
+            Text(
+                "Tugas / workflow",
+                fontWeight = FontWeight.Bold, fontSize = 15.sp,
+                color = MuseColors.TextPrimary
+            )
         }
             if (tasks.isEmpty()) {
                 item {
                     Text(
-                        "Belum ada tugas di papan grup ini. Tugas akan " +
-                            "terisi otomatis dari chat Ruang Ngopi, atau buat " +
-                            "manual sebagai koreksi.",
+                        "Belum ada tugas. Akan terisi otomatis dari chat grup.",
                         fontSize = 12.sp, color = MuseColors.TextSecondary
                     )
                 }
@@ -722,7 +664,7 @@ private fun TasksTab(
                     Text(
                         "Pemilik: ${accountLabels[task.ownerAccountId] ?: task.ownerAccountId.ifBlank { "-" }}" +
                             " • Tenggat: ${fmtDate(task.dueAtEpochMs)}" +
-                            if (mine) " • tahapmu" else " • read-only untukmu",
+                            "",
                         fontSize = 11.sp, color = MuseColors.TextSecondary
                     )
                     if (task.description.isNotBlank()) {
@@ -760,74 +702,11 @@ private fun TasksTab(
                     TeamLogic.stageGateBlocker(state, task)?.let { gate ->
                         Text(gate, fontSize = 11.sp, color = MuseColors.StatusInfoText)
                     }
-                    Row(
-                        Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (lock == null || lock.holderAccountId == actingAccountId) {
-                            SmallButton(if (lock == null) "Kunci editor" else "Perpanjang kunci") {
-                                when (val result = TeamLogic.acquireLock(
-                                    store.state, TeamLogic.taskSurface(task.id),
-                                    actingAccountId, actingLabel
-                                )) {
-                                    is com.museai.container.LockResult.Acquired ->
-                                        store.mutate { result.state }
-                                    is com.museai.container.LockResult.Conflict ->
-                                        toast("Dikunci oleh ${result.holder.holderLabel}")
-                                }
-                            }
-                        }
-                        if (lock?.holderAccountId == actingAccountId) {
-                            SmallButton("Lepas kunci") {
-                                store.mutate {
-                                    TeamLogic.releaseLock(
-                                        it, TeamLogic.taskSurface(task.id), actingAccountId
-                                    )
-                                }
-                            }
-                        }
-                        if (lock != null && actingAccountId == TEAM_OWNER_ID) {
-                            SmallButton("Lepas paksa") {
-                                store.mutate {
-                                    TeamLogic.forceReleaseLock(
-                                        it, TeamLogic.taskSurface(task.id), actingLabel
-                                    )
-                                }
-                                toast("Kunci dilepas paksa, tercatat di audit.")
-                            }
-                        }
-                        SmallButton("Edit") {
-                            if (canEdit) editing = task
-                            else toast(
-                                "Read-only: ini bukan tahapmu atau sedang dikunci. " +
-                                    "Minta handoff atau usulkan keputusan baru."
-                            )
-                        }
-                        if (task.workflowId.isNotBlank() &&
-                            task.status != TeamTaskStatus.DONE
-                        ) {
-                            SmallButton("Lanjut tahap") {
-                                val (next, error) = TeamLogic.advanceStage(
-                                    store.state, task.id, actingAccountId, actingLabel
-                                )
-                                if (error != null) toast(error)
-                                else {
-                                    store.mutate { next }
-                                    toast("Tahap selesai, handoff ke tahap berikutnya.")
-                                }
-                            }
-                        }
-                        SmallButton("Handoff") { handoffTask = task }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SmallButton("Koreksi") { editing = task }
                         SmallButton("Riwayat") {
                             historyTaskId =
                                 if (historyTaskId == task.id) null else task.id
-                        }
-                        if (actingAccountId == TEAM_OWNER_ID) {
-                            SmallButton("Hapus") {
-                                store.mutate {
-                                    TeamLogic.deleteTask(it, task.id, actingLabel)
-                                }
-                            }
                         }
                     }
                     if (historyTaskId == task.id) {
@@ -841,13 +720,14 @@ private fun TasksTab(
                     }
                 }
             }
+        item { BoardSummarySections(store, activeGroupId) }
         }
-    if (creating || editing != null) {
+    if (editing != null) {
         TaskDialog(
             initial = editing,
             accounts = accounts,
             files = state.files.filter { it.groupId == activeGroupId },
-            onDismiss = { creating = false; editing = null },
+            onDismiss = { editing = null },
             onSave = { task ->
                 val withGroup = task.copy(
                     groupId = task.groupId.ifBlank { activeGroupId }
@@ -860,47 +740,7 @@ private fun TasksTab(
                     store.mutate { next }
                     toast("Tugas tersimpan di papan Satu Meja.")
                 }
-                creating = false; editing = null
-            }
-        )
-    }
-    if (workflowDialog) {
-        WorkflowDialog(
-            accounts = accounts,
-            onDismiss = { workflowDialog = false },
-            onCreate = { templateId, title, owners, due ->
-                store.mutate {
-                    TeamLogic.createWorkflow(
-                        it, templateId, activeGroupId, title, owners, due, actingLabel
-                    )
-                }
-                workflowDialog = false
-                toast("Workflow dibuat jadi rangkaian tugas di papan.")
-            }
-        )
-    }
-    handoffTask?.let { task ->
-        AlertDialog(
-            onDismissRequest = { handoffTask = null },
-            title = { Text("Handoff tugas") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(task.title, fontSize = 13.sp)
-                    accounts.forEach { account ->
-                        SmallButton("Ke ${account.label}") {
-                            store.mutate {
-                                TeamLogic.handoffTask(
-                                    it, task.id, account.id, account.label, actingLabel
-                                )
-                            }
-                            handoffTask = null
-                            toast("Handoff ke ${account.label} tercatat.")
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { handoffTask = null }) { Text("Batal") }
+                editing = null
             }
         )
     }

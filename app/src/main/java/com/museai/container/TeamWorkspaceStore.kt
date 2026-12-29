@@ -711,6 +711,29 @@ class TeamWorkspaceStore(private val context: Context) {
                 .setContentTitle("Warkop Muse")
                 .setContentText("Ada pembaruan Team Workspace")
                 .build()
+            // Tapping opens the Satu Meja board of the related group.
+            val intent = android.content.Intent(
+                context, MainActivity::class.java
+            ).apply {
+                flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                    android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(MuseNotificationHelper.EXTRA_OPEN_TEAM_BOARD, true)
+                putExtra(
+                    MuseNotificationHelper.EXTRA_TEAM_GROUP_ID, notif.groupId
+                )
+                putExtra(
+                    MuseNotificationHelper.EXTRA_TEAM_TASK_ID, notif.taskId
+                )
+                data = android.net.Uri.parse(
+                    "warkop://team-board/${notif.groupId}/${notif.taskId}"
+                )
+            }
+            val pendingIntent = android.app.PendingIntent.getActivity(
+                context, notif.id.hashCode(), intent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or
+                    android.app.PendingIntent.FLAG_IMMUTABLE
+            )
             val notification = NotificationCompat.Builder(context, CHANNEL_TEAM)
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
                 .setContentTitle(notif.title)
@@ -719,10 +742,18 @@ class TeamWorkspaceStore(private val context: Context) {
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setPublicVersion(publicVersion)
+                .setOnlyAlertOnce(true)
                 .setAutoCancel(true)
+                .setContentIntent(pendingIntent)
                 .build()
+            // Stable ID per dedupe key: repeats replace, never stack.
+            val notifId = if (notif.dedupeKey.isNotBlank()) {
+                notif.dedupeKey.hashCode()
+            } else {
+                notif.id.hashCode()
+            }
             NotificationManagerCompat.from(context)
-                .notify(notif.id.hashCode(), notification)
+                .notify(notifId, notification)
         }
     }
 

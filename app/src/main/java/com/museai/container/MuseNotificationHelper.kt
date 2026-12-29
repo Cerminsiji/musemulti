@@ -16,6 +16,9 @@ import java.util.concurrent.atomic.AtomicInteger
 object MuseNotificationHelper {
     const val EXTRA_ACCOUNT_ID = "extra_account_id"
     const val EXTRA_OPEN_GROUP = "extra_open_group"
+    const val EXTRA_OPEN_TEAM_BOARD = "extra_open_team_board"
+    const val EXTRA_TEAM_GROUP_ID = "extra_team_group_id"
+    const val EXTRA_TEAM_TASK_ID = "extra_team_task_id"
     private const val CHANNEL_MESSAGES = "muse_incoming_messages"
     private const val CHANNEL_APPROVALS = "muse_approvals"
     // Namespaced ID ranges so message/approval/group notifications can
