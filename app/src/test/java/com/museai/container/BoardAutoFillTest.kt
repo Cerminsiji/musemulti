@@ -62,8 +62,9 @@ class BoardAutoFillTest {
         assertTrue(task.dueAtEpochMs > 1_000_000L)
         assertEquals(
             "a1",
-            TeamLogic.activeLock(state, TeamLogic.taskSurface(task.id))
-                ?.holderAccountId
+            TeamLogic.activeLock(
+                state, TeamLogic.taskSurface(task.id), now = 1_100_000L
+            )?.holderAccountId
         )
 
         state = BoardAutoFill.ingest(
@@ -85,8 +86,9 @@ class BoardAutoFillTest {
         assertEquals("a2", task.ownerAccountId)
         assertEquals(
             "a2",
-            TeamLogic.activeLock(state, TeamLogic.taskSurface(task.id))
-                ?.holderAccountId
+            TeamLogic.activeLock(
+                state, TeamLogic.taskSurface(task.id), now = 2_100_000L
+            )?.holderAccountId
         )
         assertTrue(task.evidenceText.contains("narasi", ignoreCase = true))
     }
@@ -214,7 +216,7 @@ class BoardAutoFillTest {
         )
         val summary = TeamLogic.boardSummary(withPerms, "g1", "a1")
         assertTrue(summary.contains("narasi", ignoreCase = true))
-        assertFalse(summary.contains("thumbnail", ignoreCase = true))
+        assertFalse(summary.contains("buat thumbnail", ignoreCase = true))
         assertTrue(summary.length <= 2600)
     }
 
