@@ -231,17 +231,9 @@ class TeamWorkspaceStore(private val context: Context) {
             it.uri == uri && it.isReadPermission
         }
         if (!persisted) return DriveFolderStatus.PERMISSION_LOST
-        val reachable = runCatching {
-            val docId = DocumentsContract.getTreeDocumentId(uri)
-            val children = DocumentsContract.buildChildDocumentsUriUsingTree(uri, docId)
-            context.contentResolver.query(
-                children,
-                arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
-                null, null, null
-            )?.use { true } ?: false
-        }.getOrDefault(false)
-        return if (reachable) DriveFolderStatus.READY
-        else DriveFolderStatus.UNREACHABLE
+        // Reachability is proven on sync/upload (IO thread); status here is
+        // permission-only so the UI never blocks on the Drive provider.
+        return DriveFolderStatus.READY
     }
 
     fun setDriveFolder(treeUri: Uri): String {

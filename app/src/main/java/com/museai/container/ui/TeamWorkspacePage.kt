@@ -1043,7 +1043,10 @@ private fun FilesTab(
         }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             SmallButton("+ File bersama") {
                 pendingVersionFileId = null
@@ -1055,7 +1058,7 @@ private fun FilesTab(
                 "ditandai digantikan, tidak ada dua versi beredar.",
             fontSize = 11.sp, color = MuseColors.TextSecondary
         )
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (state.files.isEmpty()) {
                 item {
                     Text("Belum ada file bersama.", fontSize = 12.sp,
@@ -1169,7 +1172,10 @@ private fun ConnectorsTab(
                 connector.provider.contains(search, true))
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
         Text(
             "Rak Konektor di Satu Meja: semua anggota sama-sama tahu konektor " +
                 "apa yang tersedia, pemiliknya, izinnya, statusnya, dan hasil " +
@@ -1198,7 +1204,7 @@ private fun ConnectorsTab(
                 toast("Manifest Rak Konektor disalin ke clipboard.")
             }
         }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(visible, key = { it.id }) { connector ->
                 val lock = TeamLogic.activeLock(
                     state, ConnectorLogic.connectorSurface(connector.id)
@@ -1431,7 +1437,10 @@ private fun DecisionsTab(
     val active = TeamLogic.activeDecisions(state)
     val history = state.decisions.filter { it.status != TeamDecisionStatus.ACTIVE }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             SmallButton("+ Keputusan") { creating = true }
             Chip("Riwayat digantikan/dibatalkan", showHistory) {
@@ -1443,7 +1452,7 @@ private fun DecisionsTab(
                 "menggantikan yang lama, yang lama otomatis ditandai.",
             fontSize = 11.sp, color = MuseColors.TextSecondary
         )
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(active, key = { it.id }) { decision ->
                 Card {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1770,7 +1779,10 @@ private fun PermissionRow(
 @Composable
 private fun NotificationsTab(store: TeamWorkspaceStore) {
     val state = store.state
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             SmallButton("Tandai semua dibaca") {
                 store.mutate { TeamLogic.markNotificationsRead(it) }
@@ -1781,7 +1793,7 @@ private fun NotificationsTab(store: TeamWorkspaceStore) {
                 "konektor terhubung/terputus. Bukan setiap pesan chat.",
             fontSize = 11.sp, color = MuseColors.TextSecondary
         )
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (state.notifications.isEmpty()) {
                 item {
                     Text("Belum ada notifikasi tim.", fontSize = 12.sp,
