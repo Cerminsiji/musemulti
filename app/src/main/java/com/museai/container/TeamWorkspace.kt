@@ -777,7 +777,7 @@ object TeamLogic {
             .forEach { decision ->
                 val title = decision.title.lowercase().trim()
                 if (title.length >= 8 && normalized.contains(title)) {
-                    conflicts += "Chat menyebut keputusan "${decision.title}" yang " +
+                    conflicts += "Chat menyebut keputusan “${decision.title}” yang " +
                         "sudah ${decision.status.label.lowercase()}; keputusan aktif di papan menang."
                 }
             }
@@ -789,7 +789,7 @@ object TeamLogic {
                 .forEach { task ->
                     val title = task.title.lowercase().trim()
                     if (title.length >= 8 && normalized.contains(title)) {
-                        conflicts += "Chat mengklaim tugas "${task.title}" selesai, " +
+                        conflicts += "Chat mengklaim tugas “${task.title}” selesai, " +
                             "tetapi papan menunjukkan status ${task.status.label}."
                     }
                 }
