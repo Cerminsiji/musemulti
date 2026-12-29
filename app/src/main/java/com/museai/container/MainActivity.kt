@@ -226,6 +226,9 @@ class MainActivity : ComponentActivity() {
     private lateinit var voiceCallManager: VoiceCallManager
     private val sleepJobs = mutableMapOf<String, Job>()
     private var groupWakeJob: Job? = null
+    private var wakeLeaseJob: Job? = null
+    private val wakeAttempts = mutableMapOf<String, Int>()
+    private var recoveryStatuses by mutableStateOf<Map<String, String>>(emptyMap())
 
     private var installedVersion by mutableStateOf("1.3.3")
     private var availableUpdate by mutableStateOf<AppUpdateInfo?>(null)
@@ -295,6 +298,24 @@ class MainActivity : ComponentActivity() {
         }
         voiceCallManager = VoiceCallManager(this)
         teamStore = TeamWorkspaceStore(this)
+        webViewManager.onRecoveryStatus = { accountId, status ->
+            recoveryStatuses = if (status.isBlank()) {
+                recoveryStatuses - accountId
+            } else {
+                recoveryStatuses + (accountId to status)
+            }
+            if (status.isNotBlank() &&
+                groupRoom.members.any { it.account.id == accountId }
+            ) {
+                groupRoom.setMemberWakeStatus(accountId, status)
+                teamStore.heartbeatAgent(
+                    groupRoom.config.groupId, accountId,
+                    accounts.firstOrNull { it.id == accountId }?.label ?: accountId,
+                    status
+                )
+            }
+            warmAccountIds = webViewManager.warmAccountIds
+        }
         groupRoom = GroupRoom(
             scope = lifecycleScope,
             spaceClient = LocalSpaceStore(this),
@@ -303,12 +324,28 @@ class MainActivity : ComponentActivity() {
                 webViewManager.resetUnreadBaseline(accountId)
             },
             onAccountIdle = { accountId -> scheduleAccountSleep(accountId) },
-            onAgentReply = { member, replyText ->
-                // Muse writes its own role-card journal on the board.
+            onAgentReply = { member, replyText, groupId, messageId ->
+                // Auto-fill this group's board from the Muse reply (natural
+                // language + UPDATE PAPAN), idempotent per message.
                 runCatching {
-                    teamStore.applyAgentBoardUpdate(
-                        member.account.id, member.account.label, replyText
+                    teamStore.ingestChatMessage(
+                        BoardAutoFill.IngestInput(
+                            groupId = groupId,
+                            messageKey = "$groupId:agent:" +
+                                if (messageId > 0L) messageId.toString()
+                                else replyText.hashCode().toString(),
+                            senderAccountId = member.account.id,
+                            senderLabel = member.account.label,
+                            isOwner = false,
+                            text = replyText,
+                            members = groupRoom.members.map {
+                                BoardAutoFill.MemberRef(
+                                    it.account.id, it.account.label, it.mention
+                                )
+                            }
+                        )
                     )
+                    refreshWebViewProtection()
                 }
                 if (member.account.id in groupRoom.callMemberIds) {
                     voiceCallManager.speak(member.account.id, replyText)
@@ -325,6 +362,48 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             },
+            onUserMessagePosted = { message, groupId, attachments ->
+                // Owner chat auto-fills the board; attachments register as
+                // local shared files with receipt + evidence link.
+                lifecycleScope.launch {
+                    val messageKey = "$groupId:user:${message.id}"
+                    val registered = withContext(Dispatchers.IO) {
+                        attachments.map { attachment ->
+                            teamStore.registerChatAttachment(
+                                attachment.uri, groupId, TEAM_OWNER_ID,
+                                message.sender, messageKey
+                            )
+                        }
+                    }
+                    runCatching {
+                        teamStore.ingestChatMessage(
+                            BoardAutoFill.IngestInput(
+                                groupId = groupId,
+                                messageKey = messageKey,
+                                senderAccountId = TEAM_OWNER_ID,
+                                senderLabel = message.sender,
+                                isOwner = true,
+                                text = message.text,
+                                atEpochMs = if (message.createdAt > 0L) {
+                                    message.createdAt
+                                } else {
+                                    System.currentTimeMillis()
+                                },
+                                members = groupRoom.members.map {
+                                    BoardAutoFill.MemberRef(
+                                        it.account.id, it.account.label, it.mention
+                                    )
+                                },
+                                attachmentFileIds = registered
+                                    .mapNotNull { it.second },
+                                attachmentNames = attachments.map { it.fileName }
+                            )
+                        )
+                        refreshWebViewProtection()
+                        wakeLeaseAgentsStaged()
+                    }
+                }
+            },
             onCallEnded = { voiceCallManager.stop() },
             onGroupSelected = { members -> wakeGroupMembers(members) },
             boardSummaryProvider = { accountId, groupId ->
@@ -332,8 +411,7 @@ class MainActivity : ComponentActivity() {
                     groupId, accountId,
                     accounts.associate { it.id to it.label }
                 )
-            },
-            onUserChatMessage = { text -> teamStore.flagChatConflicts(text) }
+            }
         )
         // Startup must never wait for network, WebView, or an online account.
         // Local data is loaded defensively: damaged/legacy preferences fall
@@ -493,7 +571,13 @@ class MainActivity : ComponentActivity() {
                                 store = teamStore,
                                 accounts = accounts,
                                 groups = groupRoom.groups,
-                                activeGroupId = groupRoom.config.groupId
+                                activeGroupId = groupRoom.config.groupId,
+                                activeGroupName =
+                                    groupRoom.config.safeRoomDisplayName,
+                                groupMemberIds = groupRoom.members
+                                    .map { it.account.id }.toSet(),
+                                warmAccountIds = warmAccountIds,
+                                recoveryStatuses = recoveryStatuses
                             )
                         },
                         selectedHomeTab = selectedHomeTab,
@@ -624,7 +708,21 @@ class MainActivity : ComponentActivity() {
                         diagnosticsText = buildDiagnosticsText(),
                         onCopyDiagnostics = { copyDiagnostics() },
                         rendererDeadAccountIds = rendererDeadAccountIds,
-                        memberWakeStatuses = groupRoom.memberWakeStatuses,
+                        memberWakeStatuses = buildMap {
+                            putAll(groupRoom.memberWakeStatuses)
+                            putAll(recoveryStatuses)
+                            accounts.forEach { account ->
+                                if (groupRoom.members.none {
+                                        it.account.id == account.id
+                                    }
+                                ) {
+                                    put(
+                                        account.id,
+                                        "Tidur wajib • di luar grup aktif"
+                                    )
+                                }
+                            }
+                        },
                         groupMemberIds = groupRoom.members
                             .map { it.account.id }
                             .toSet(),
@@ -764,6 +862,11 @@ class MainActivity : ComponentActivity() {
                         onWebAction = { testId ->
                             webViewManager.triggerWebAction(activeAccount.id, testId)
                         },
+                        recoveryStatus = recoveryStatuses[activeAccount.id]
+                            ?: "",
+                        onManualReload = {
+                            webViewManager.reloadAccount(activeAccount.id)
+                        },
                         onWebViewDetached = { detachedAccountId ->
                             if (backgroundMonitorEnabled) {
                                 webViewManager.attachToBackgroundHost(detachedAccountId, backgroundWebViewHost)
@@ -884,7 +987,11 @@ class MainActivity : ComponentActivity() {
         webViewManager.isAppInForeground = true
         webViewManager.applySmartRamLimit(this)
         val currentId = activeAccountId
-        webViewManager.resumeAllWarmWebViews()
+        refreshGroupRoom()
+        // Verify renderer/DOM before showing a page that sat idle: blank
+        // pages enter controlled recovery instead of a white screen.
+        webViewManager.verifyOnResume()
+        startWakeLeaseLoop()
         if (groupRoom.activeDispatchAccountIds.isNotEmpty()) {
             webViewManager.nudgeWarmWebViews(groupRoom.activeDispatchAccountIds)
             groupRoom.refreshNow()
@@ -910,8 +1017,12 @@ class MainActivity : ComponentActivity() {
         voiceCallManager.handleAppBackground()
         flushActiveSessionDuration()
         webViewManager.flushAllCookies()
-        // Keep active Muse Space dispatch WebViews running across brief minimizes
-        webViewManager.pauseAllWebViews(exceptIds = groupRoom.activeDispatchAccountIds)
+        // Keep dispatch/call/wake-lease group WebViews running across brief
+        // minimizes; everyone else (incl. outside-group) pauses/sleeps.
+        webViewManager.pauseAllWebViews(
+            exceptIds = groupRoom.activeDispatchAccountIds +
+                groupRoom.callMemberIds + webViewManager.leaseAccountIds
+        )
         super.onPause()
     }
 
@@ -922,20 +1033,128 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refreshWebViewProtection() {
-        webViewManager.protectedAccountIds =
-            groupRoom.members.map { it.account.id }.toSet()
+        val memberIds = groupRoom.members.map { it.account.id }.toSet()
+        val leaseIds = if (::teamStore.isInitialized) {
+            teamStore.wakeLeaseAccountIds(groupRoom.config.groupId, memberIds)
+        } else {
+            emptySet()
+        }
+        webViewManager.activeGroupMemberIds = memberIds
+        webViewManager.leaseAccountIds = leaseIds
+        webViewManager.protectedAccountIds = memberIds
         webViewManager.pinnedAccountIds = buildSet {
             activeAccountId?.let(::add)
-            addAll(groupRoom.activeDispatchAccountIds)
-            addAll(groupRoom.callMemberIds)
+            addAll(groupRoom.activeDispatchAccountIds.intersect(memberIds))
+            addAll(groupRoom.callMemberIds.intersect(memberIds))
+            addAll(leaseIds)
         }
+        // Strict sleep: warm background accounts outside the active group
+        // sleep now (manually opened foreground account exempt).
+        val slept = webViewManager.enforceStrictSleep()
+        if (slept > 0) warmAccountIds = webViewManager.warmAccountIds
     }
 
     private fun refreshGroupRoom() {
         val cookies = webViewManager.accountsWithCookies(accounts.map { it.id })
         cookieAccountIds = cookies
         groupRoom.syncAccounts(accounts, cookies)
+        if (::teamStore.isInitialized) {
+            teamStore.ensureGroupBoard(
+                groupRoom.config.groupId,
+                groupRoom.members.map {
+                    BoardAutoFill.MemberRef(
+                        it.account.id, it.account.label, it.mention
+                    )
+                }
+            )
+        }
         refreshWebViewProtection()
+    }
+
+    /**
+     * Wake-lease keeper: while the app is foreground, lease holders inside
+     * the active group heartbeat on the board and are woken in stages if
+     * they fell asleep with an active task. Outside-group accounts are
+     * never woken here; they are slept instead. Battery-light: one check
+     * per 45s, staged batches, bounded attempts, blocker notification.
+     */
+    private fun startWakeLeaseLoop() {
+        if (wakeLeaseJob?.isActive == true) return
+        wakeLeaseJob = lifecycleScope.launch {
+            while (isAppForeground) {
+                runCatching {
+                    refreshWebViewProtection()
+                    val memberIds = groupRoom.members
+                        .map { it.account.id }.toSet()
+                    val leaseIds = webViewManager.leaseAccountIds
+                    groupRoom.members.forEach { member ->
+                        val label = WakePolicy.wakeLabel(
+                            accountId = member.account.id,
+                            activeGroupMemberIds = memberIds,
+                            leaseAccountIds = leaseIds,
+                            isWarm = member.account.id in
+                                webViewManager.warmAccountIds,
+                            isRecovering = webViewManager
+                                .isRecovering(member.account.id),
+                            foregroundAccountId = activeAccountId
+                        )
+                        teamStore.heartbeatAgent(
+                            groupRoom.config.groupId, member.account.id,
+                            member.account.label, label
+                        )
+                    }
+                    wakeLeaseAgentsStaged()
+                }
+                delay(45_000L)
+            }
+        }
+    }
+
+    private fun wakeLeaseAgentsStaged() {
+        val leaseIds = webViewManager.leaseAccountIds
+        if (leaseIds.isEmpty()) return
+        val sleeping = groupRoom.members.filter { member ->
+            member.account.id in leaseIds &&
+                member.hasSavedCookie &&
+                member.account.id !in webViewManager.warmAccountIds &&
+                member.account.id !in groupRoom.activeDispatchAccountIds
+        }
+        // Staged: at most two at a time, lease owners first.
+        sleeping.take(2).forEach { member ->
+            val attempts = (wakeAttempts[member.account.id] ?: 0) + 1
+            wakeAttempts[member.account.id] = attempts
+            groupRoom.setMemberWakeStatus(
+                member.account.id, "Memulihkan • wake lease tugas aktif"
+            )
+            teamStore.heartbeatAgent(
+                groupRoom.config.groupId, member.account.id,
+                member.account.label,
+                "Memulihkan • wake lease tugas grup aktif"
+            )
+            lifecycleScope.launch {
+                val ready = spaceWebViewBridge.warmAccount(member)
+                if (ready) {
+                    wakeAttempts.remove(member.account.id)
+                    rendererDeadAccountIds =
+                        rendererDeadAccountIds - member.account.id
+                    groupRoom.setMemberWakeStatus(member.account.id, "Siap")
+                } else if (attempts >= 3) {
+                    groupRoom.setMemberWakeStatus(
+                        member.account.id, "Gagal bangun • cek baterai/RAM"
+                    )
+                    teamStore.notifyAgentWakeFailed(
+                        groupRoom.config.groupId, member.account.id,
+                        member.account.label
+                    )
+                } else {
+                    groupRoom.setMemberWakeStatus(
+                        member.account.id, "Antre bangun • percobaan $attempts"
+                    )
+                }
+                warmAccountIds = webViewManager.warmAccountIds
+                refreshWebViewProtection()
+            }
+        }
     }
 
     private fun cancelAccountSleep(accountId: String) {
@@ -944,16 +1163,33 @@ class MainActivity : ComponentActivity() {
 
     private fun scheduleAccountSleep(accountId: String) {
         cancelAccountSleep(accountId)
+        val memberIds = groupRoom.members.map { it.account.id }.toSet()
+        // Outside the active group: sleep promptly, no lease can save it.
+        // Inside the group with a lease/dispatch/call: never sleep.
+        if (accountId !in memberIds && accountId != activeAccountId) {
+            if (webViewManager.sleepAccount(accountId)) {
+                warmAccountIds = webViewManager.warmAccountIds
+            }
+            return
+        }
         sleepJobs[accountId] = lifecycleScope.launch {
             delay(sleepDelaySeconds.coerceIn(5, 600) * 1000L)
             sleepJobs.remove(accountId)
+            refreshWebViewProtection()
             val stillNeeded = activeAccountId == accountId ||
                 accountId in groupRoom.activeDispatchAccountIds ||
                 accountId in groupRoom.callMemberIds ||
-                groupRoom.members.any { it.account.id == accountId }
+                accountId in webViewManager.leaseAccountIds
             if (!stillNeeded) {
+                // Idle group member may sleep to save RAM; it wakes in
+                // stages when tagged or when it gains a wake lease.
                 // Profile cookies survive; only the live WebView is freed.
                 webViewManager.destroyWebView(accountId, clearCache = false)
+                if (accountId in groupRoom.members.map { it.account.id }) {
+                    groupRoom.setMemberWakeStatus(
+                        accountId, "Antre bangun • anggota grup aktif"
+                    )
+                }
                 warmAccountIds = webViewManager.warmAccountIds
             }
         }
@@ -966,16 +1202,48 @@ class MainActivity : ComponentActivity() {
             return
         }
         groupWakeJob?.cancel()
+        // Group switch / strict sleep: previous-group and other outside
+        // accounts sleep; only this group's members may wake.
         refreshWebViewProtection()
         if (members.isEmpty()) return
         members.forEach { cancelAccountSleep(it.account.id) }
+        teamStore.ensureGroupBoard(
+            groupRoom.config.groupId,
+            members.map {
+                BoardAutoFill.MemberRef(it.account.id, it.account.label, it.mention)
+            }
+        )
         groupWakeJob = lifecycleScope.launch {
             // Wake in small batches. Every member is attempted; when the
             // group is larger than the warm-WebView budget, earlier members
             // rotate out only after proving ready and stay prioritized for
             // dispatch instead of being silently skipped.
             val batchSize = maxWarmWebViews.coerceIn(1, 2)
-            members.chunked(batchSize).forEach { batch ->
+            // Lease/dispatch/call members wake first and are never rotated
+            // out; idle members beyond the RAM warm cap queue honestly
+            // instead of evicting a working agent.
+            val leaseIds = webViewManager.leaseAccountIds
+            val ordered = members.sortedByDescending { member ->
+                (if (member.account.id in leaseIds) 4 else 0) +
+                    (if (member.account.id in
+                        groupRoom.activeDispatchAccountIds) 2 else 0) +
+                    (if (member.account.id in groupRoom.callMemberIds) 1 else 0)
+            }
+            val wakeLimit = maxOf(maxWarmWebViews, leaseIds.size)
+                .coerceAtLeast(1)
+            val toWake = ordered.take(wakeLimit)
+            ordered.drop(wakeLimit).forEach { member ->
+                groupRoom.setMemberWakeStatus(
+                    member.account.id,
+                    "Antre bangun • anggota grup aktif (RAM)"
+                )
+                teamStore.heartbeatAgent(
+                    groupRoom.config.groupId, member.account.id,
+                    member.account.label,
+                    "Antre bangun • anggota grup aktif"
+                )
+            }
+            toWake.chunked(batchSize).forEach { batch ->
                 batch.forEach { member ->
                     groupRoom.setMemberWakeStatus(
                         member.account.id,
@@ -997,6 +1265,8 @@ class MainActivity : ComponentActivity() {
                         member.account.id,
                         when {
                             !member.hasSavedCookie -> "Belum login"
+                            ready && member.account.id in leaseIds ->
+                                "Siap • wake lease tugas aktif"
                             ready && members.size > maxWarmWebViews -> "Siap • bergiliran"
                             ready -> "Siap"
                             else -> "Gagal • ketuk Bangunkan"
@@ -1084,6 +1354,15 @@ class MainActivity : ComponentActivity() {
             onRendererGone = {
                 rendererDeadAccountIds = rendererDeadAccountIds + account.id
                 warmAccountIds = webViewManager.warmAccountIds
+                // Renderer-gone recovery only inside the active group (or
+                // foreground); outside-group accounts stay asleep.
+                if (groupRoom.members.any { it.account.id == account.id }) {
+                    groupRoom.setMemberWakeStatus(
+                        account.id, "Memulihkan halaman (renderer mati)…"
+                    )
+                    wakeLeaseAgentsStaged()
+                    warmGroupRoomAgent(account)
+                }
             },
             onShowFileChooser = ::launchFileChooser,
             onPermissionRequest = ::handleWebPermissionRequest,

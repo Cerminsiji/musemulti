@@ -563,6 +563,45 @@ fun SettingsPage(
                                 }
                             }
                         }
+                        Text(
+                            "Agen grup aktif tidur sendiri? Di Android 11 / " +
+                                "OnePlus, optimalisasi baterai bisa membunuh " +
+                                "WebView latar. Buka Pengaturan baterai, pilih " +
+                                "Warkop Muse, lalu izinkan aktivitas latar / " +
+                                "jangan optimalkan. Hanya anggota grup aktif " +
+                                "yang dijaga bangun; akun luar grup tetap " +
+                                "tidur wajib demi baterai.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MuseColors.TextSecondary
+                        )
+                        Surface(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(
+                                            android.provider.Settings
+                                                .ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS
+                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }
+                            },
+                            shape = CircleShape,
+                            color = MuseColors.SurfaceSoft,
+                            border = BorderStroke(1.dp, MuseColors.BorderSubtle),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.height(42.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "Buka pengecualian optimalisasi baterai",
+                                    color = MuseColors.TextPrimary,
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                        }
                         Surface(
                             onClick = onClearWebViewCache,
                             shape = CircleShape,

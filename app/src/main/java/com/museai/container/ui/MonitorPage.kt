@@ -186,11 +186,16 @@ fun MonitorPage(
             val healthByAccount = accounts.map { account ->
                 val wakeStatus = memberWakeStatuses[account.id].orEmpty()
                 val state = when {
+                    wakeStatus.startsWith("Memulihkan") ->
+                        AccountHealthState.RECOVERING
                     account.id in rendererDeadAccountIds ->
                         AccountHealthState.RENDERER_DEAD
+                    account.id !in groupMemberIds ->
+                        AccountHealthState.SLEEPING
                     account.sessionExpired || account.id !in cookieAccountIds ->
                         AccountHealthState.NOT_LOGGED_IN
-                    wakeStatus.startsWith("Menyiapkan") ->
+                    wakeStatus.startsWith("Menyiapkan") ||
+                        wakeStatus.startsWith("Antre bangun") ->
                         AccountHealthState.WAKING
                     wakeStatus.startsWith("Gagal") ||
                         wakeStatus.startsWith("Diblokir") ->
@@ -253,7 +258,8 @@ fun MonitorPage(
                                         color = MuseColors.TextPrimary
                                     )
                                     Text(
-                                        "Siap, tidur, belum login, renderer mati, RAM hangat",
+                                        "Grup aktif bangun, luar grup tidur wajib, " +
+                                            "memulihkan, renderer mati, RAM hangat",
                                         style = MaterialTheme.typography.bodySmall.copy(
                                             fontSize = 11.sp
                                         ),
@@ -437,6 +443,13 @@ fun MonitorPage(
                                                 if (account.id in activeDispatchAccountIds) {
                                                     append(" • mengerjakan tugas grup")
                                                 }
+                                                if (account.id !in groupMemberIds) {
+                                                    append(" • tidur wajib di luar grup aktif")
+                                                } else if (account.id in
+                                                    activeDispatchAccountIds
+                                                ) {
+                                                    append(" • wake lease tugas aktif")
+                                                }
                                                 if (health.detail.isNotBlank() &&
                                                     health.detail != health.state.label
                                                 ) {
@@ -459,7 +472,8 @@ fun MonitorPage(
                                                 Icons.Rounded.Bedtime
                                             AccountHealthState.NOT_LOGGED_IN ->
                                                 Icons.Rounded.Lock
-                                            AccountHealthState.WAKING ->
+                                            AccountHealthState.WAKING,
+                                            AccountHealthState.RECOVERING ->
                                                 Icons.Rounded.Refresh
                                             AccountHealthState.RENDERER_DEAD,
                                             AccountHealthState.FAILED ->
@@ -479,11 +493,15 @@ fun MonitorPage(
                                     )
                                     Surface(
                                         onClick = {
-                                            when (health.state) {
-                                                AccountHealthState.NOT_LOGGED_IN,
-                                                AccountHealthState.RENDERER_DEAD ->
+                                            when {
+                                                account.id !in groupMemberIds ->
                                                     onOpenAccount(account)
-                                                AccountHealthState.READY ->
+                                                health.state ==
+                                                    AccountHealthState.NOT_LOGGED_IN ||
+                                                    health.state ==
+                                                    AccountHealthState.RENDERER_DEAD ||
+                                                    health.state ==
+                                                    AccountHealthState.READY ->
                                                     onOpenAccount(account)
                                                 else -> onWakeAccount(account)
                                             }
@@ -496,11 +514,23 @@ fun MonitorPage(
                                         )
                                     ) {
                                         Text(
-                                            text = when (health.state) {
-                                                AccountHealthState.NOT_LOGGED_IN -> "Login"
-                                                AccountHealthState.RENDERER_DEAD -> "Pulihkan"
-                                                AccountHealthState.READY -> "Buka"
-                                                AccountHealthState.WAKING -> "Menyiapkan"
+                                            text = when {
+                                                account.id !in groupMemberIds ->
+                                                    "Buka manual"
+                                                health.state ==
+                                                    AccountHealthState.NOT_LOGGED_IN ->
+                                                    "Login"
+                                                health.state ==
+                                                    AccountHealthState.RENDERER_DEAD ->
+                                                    "Pulihkan"
+                                                health.state ==
+                                                    AccountHealthState.READY -> "Buka"
+                                                health.state ==
+                                                    AccountHealthState.RECOVERING ->
+                                                    "Memulihkan"
+                                                health.state ==
+                                                    AccountHealthState.WAKING ->
+                                                    "Menyiapkan"
                                                 else -> "Bangunkan"
                                             },
                                             color = MuseColors.TextPrimary,

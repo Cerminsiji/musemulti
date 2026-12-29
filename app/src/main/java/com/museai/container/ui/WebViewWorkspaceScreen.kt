@@ -71,6 +71,8 @@ fun WebViewWorkspaceScreen(
     onSyncUsage: (WebView) -> Unit,
     onWebAction: (String) -> Unit,
     onWebViewDetached: (String) -> Unit = {},
+    recoveryStatus: String = "",
+    onManualReload: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var loadProgress by remember(activeAccount.id) { mutableIntStateOf(0) }
@@ -507,6 +509,49 @@ fun WebViewWorkspaceScreen(
                 )
             }
 
+            if (recoveryStatus.isNotBlank() && pageError == null &&
+                !showBlankOverlay
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MuseColors.SurfaceElevated,
+                    border = BorderStroke(1.dp, MuseColors.WorkspaceBorder),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(12.dp)
+                        .fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(
+                            horizontal = 12.dp, vertical = 9.dp
+                        ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            recoveryStatus,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MuseColors.WorkspaceTextPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Surface(
+                            onClick = onManualReload,
+                            shape = CircleShape,
+                            color = MuseColors.Accent
+                        ) {
+                            Text(
+                                "Muat ulang",
+                                color = androidx.compose.ui.graphics.Color.White,
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(
+                                    horizontal = 11.dp, vertical = 6.dp
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
             if (pageError != null) {
                 Column(
                     modifier = Modifier
@@ -579,10 +624,38 @@ fun WebViewWorkspaceScreen(
                     verticalArrangement = Arrangement.Center
                 ) {
                     WarkopCoffeeLoading(
-                        statusText = "Muse lagi ngopi, memuat akun ${activeAccount.label}...",
+                        statusText = recoveryStatus.ifBlank {
+                            "Memulihkan halaman ${activeAccount.label}…"
+                        },
                         size = 104.dp,
                         textColor = MuseColors.WorkspaceTextPrimary
                     )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Surface(
+                        onClick = onManualReload,
+                        shape = CircleShape,
+                        color = MuseColors.Accent
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(
+                                horizontal = 16.dp, vertical = 11.dp
+                            ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                tint = androidx.compose.ui.graphics.Color.White,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Text(
+                                "Muat ulang manual",
+                                color = androidx.compose.ui.graphics.Color.White,
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                    }
                 }
             }
         }

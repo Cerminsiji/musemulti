@@ -1,5 +1,13 @@
 # Change log
 
+## 1.9.1
+
+- Papan Satu Meja terisi otomatis dari chat Ruang Ngopi grup aktif, per grup.
+- Konektor Google Drive dihapus; file bersama tersimpan lokal di aplikasi.
+- Halaman blank setelah lama idle terdeteksi dan dipulihkan terkontrol.
+- Agen grup aktif dijaga bangun selama tugas berjalan; luar grup wajib tidur.
+- Update ambigu atau konflik masuk antrean konfirmasi, tidak mengubah papan diam-diam.
+
 ## 1.9.0
 
 - Satu Meja: papan kerja bersama Team Workspace untuk semua Muse, sumber kebenaran tugas, pemilik, status, file, keputusan terakhir, dan bukti selesai.

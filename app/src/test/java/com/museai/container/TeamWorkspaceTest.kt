@@ -11,10 +11,10 @@ class TeamWorkspaceTest {
 
     private fun version(
         sha: String = "abc",
-        storage: TeamFileStorage = TeamFileStorage.DRIVE
+        storage: TeamFileStorage = TeamFileStorage.LOCAL
     ) = TeamFileVersion(
         version = 1, sha256 = sha, sizeBytes = 10, storage = storage,
-        driveUri = "content://drive/doc1", uploadedBy = "Muse 1"
+        localPath = "/data/files/$sha", uploadedBy = "Muse 1"
     )
 
     @Test fun lockConflictExpiryAndForceRelease() {
@@ -146,7 +146,7 @@ class TeamWorkspaceTest {
             setOf(
                 TeamNotifKind.TASK_CHANGED, TeamNotifKind.FILE_RECEIVED,
                 TeamNotifKind.BLOCKER, TeamNotifKind.DECISION,
-                TeamNotifKind.CONNECTOR_CHANGED
+                TeamNotifKind.CONNECTOR_CHANGED, TeamNotifKind.CONFIRMATION
             ),
             TeamNotifKind.entries.toSet()
         )
@@ -244,7 +244,13 @@ class TeamWorkspaceTest {
     @Test fun connectorRegistryManifestAndPermissions() {
         var state = TeamWorkspaceState()
         val registry = ConnectorLogic.registry(state)
-        assertTrue(registry.any { it.id == "satu-meja-drive" })
+        assertTrue(registry.any { it.id == "satu-meja-lokal" })
+        assertFalse(registry.any { it.id == "satu-meja-drive" })
+        assertFalse(registry.any { it.id == "google-drive-api" })
+        assertFalse(registry.any {
+            it.provider.equals("Google Drive", ignoreCase = true) ||
+                it.name.contains("Google Drive", ignoreCase = true)
+        })
         assertTrue(registry.any { it.id == "gmail" })
         assertEquals(
             ConnectorStatus.NEEDS_CONNECT,
@@ -314,11 +320,14 @@ class TeamWorkspaceTest {
 
     @Test fun boardSummaryRespectsPermissionsAndConflictsFlagged() {
         var state = TeamWorkspaceState()
-        val old = TeamDecision(title = "Pola drop lama", body = "lama")
+        val old = TeamDecision(
+            groupId = "g1", title = "Pola drop lama", body = "lama"
+        )
         state = TeamLogic.addDecision(state, old)
         state = TeamLogic.addDecision(
             state,
             TeamDecision(
+                groupId = "g1",
                 title = "Pola ancaman frame satu", body = "baru",
                 supersedesId = old.id
             )
@@ -334,13 +343,13 @@ class TeamWorkspaceTest {
         assertTrue(shown.contains("sumber kebenaran"))
         // Chat contradicting the board is flagged; board wins.
         val conflicts = TeamLogic.chatBoardConflicts(
-            state, "Kita pakai pola drop lama saja ya"
+            state, "Kita pakai pola drop lama saja ya", "g1"
         )
         assertTrue(conflicts.isNotEmpty())
     }
 
     @Test fun codecRoundTrip() {
-        var state = TeamWorkspaceState(driveFolderName = "Satu Meja Tim")
+        var state = TeamWorkspaceState(migratedLegacyGroupId = "g1")
         state = TeamLogic.createWorkflow(
             state, "riset", "g1", "Riset kompetitor",
             listOf("a1", "a1", "a2", "a2"), 0L, TEAM_OWNER_LABEL, now = 1000
@@ -350,7 +359,7 @@ class TeamWorkspaceTest {
         )
         val decoded = TeamWorkspaceCodec.decode(TeamWorkspaceCodec.encode(state))
         assertEquals(state.tasks.size, decoded.tasks.size)
-        assertEquals("Satu Meja Tim", decoded.driveFolderName)
+        assertEquals("g1", decoded.migratedLegacyGroupId)
         assertEquals(1, decoded.roleCards.size)
         assertEquals(
             state.tasks.first().workflowName,

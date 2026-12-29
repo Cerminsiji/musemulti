@@ -65,13 +65,19 @@ internal class GroupRoom(
     private val webBridge: SpaceWebViewBridge? = null,
     private val onAccountTurnFinished: (String) -> Unit = {},
     private val onAccountIdle: (String) -> Unit = {},
-    private val onAgentReply: (RoomMember, String) -> Unit = { _, _ -> },
+    private val onAgentReply: (RoomMember, String, String, Long) -> Unit =
+        { _, _, _, _ -> },
     private val onCallEnded: () -> Unit = {},
     private val onGroupSelected: (List<RoomMember>) -> Unit = {},
     /** Satu Meja board summary per account (source of truth in prompts). */
     private val boardSummaryProvider: (String, String) -> String = { _, _ -> "" },
-    /** Flag chat that contradicts the Satu Meja board. */
-    private val onUserChatMessage: (String) -> Unit = {}
+    /**
+     * Owner message posted to this group (message, group id, attachments):
+     * auto-fill this group's Satu Meja board and register local files.
+     */
+    private val onUserMessagePosted:
+        (SpaceMessage, String, List<PendingGroupAttachment>) -> Unit =
+        { _, _, _ -> }
 ) {
     var config by mutableStateOf(
         runCatching { spaceClient.loadConfig() }.getOrDefault(SpaceConfig())
@@ -941,8 +947,8 @@ internal class GroupRoom(
             return "Tag minimal satu anggota grup (@nama) atau tulis @semua untuk semua anggota grup aktif."
         }
         val dispatchTargets = explicitRecipients
-        // Chat is discussion; the Satu Meja board is the truth. Flag conflicts.
-        runCatching { onUserChatMessage(rawInput) }
+        // The board auto-fills after the message is posted (stable id =
+        // idempotency key), never from an unsent draft.
 
         val replyTarget = replyingTo
         val mentionHandles = explicitRecipients.map { it.mention }
@@ -1039,6 +1045,13 @@ internal class GroupRoom(
                 }
                 lastMessageId = maxOf(lastMessageId, created.id)
                 isConnected = true
+                runCatching {
+                    onUserMessagePosted(
+                        created.copy(text = rawInput),
+                        activeConfig.groupId,
+                        attachedItems
+                    )
+                }
 
                 if (webBridge != null && dispatchTargets.isNotEmpty()) {
                     launchParallelAgentRelay(
@@ -1404,7 +1417,11 @@ internal class GroupRoom(
                                                     }
                                                 }
 
-                                                onAgentReply(member, replyText)
+                                                onAgentReply(
+                                                    member, replyText,
+                                                    activeConfig.groupId,
+                                                    publishedReply?.id ?: 0L
+                                                )
 
                                                 val savedMsg = publishedReply
                                                 if (savedMsg != null &&

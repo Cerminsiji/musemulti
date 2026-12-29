@@ -8,10 +8,10 @@ import java.util.UUID
  * Muse Multi Team Workspace — model + pure logic.
  *
  * Local-first: state lives on this device for the Muse accounts inside
- * Warkop Muse. The shared folder is the owner's Google Drive folder picked
- * through the Storage Access Framework ("Satu Meja" connector): one table,
- * everything in the middle, no hidden versions in separate drawers.
- * No third-party backend, no Google password, no stored credentials.
+ * Warkop Muse. Satu Meja is the per-group board of the active Ruang Ngopi
+ * group, auto-filled from that group's chat, with shared files kept in
+ * app-local storage on this device. No third-party backend, no stored
+ * credentials, and no Google Drive connector (removed in 1.9.1).
  */
 
 const val TEAM_OWNER_ID = "owner"
@@ -61,7 +61,12 @@ data class TeamTask(
     val stageName: String = "",
     /** Stage gate: an active shared file + openable receipt is required. */
     val requiresFileReceipt: Boolean = false,
-    val handoffToAccountId: String = ""
+    val handoffToAccountId: String = "",
+    /** Auto-fill provenance: chat message key, sender label, confidence 0..100. */
+    val sourceMessageKey: String = "",
+    val sourceLabel: String = "",
+    val sourceConfidence: Int = 0,
+    val autoExtracted: Boolean = false
 )
 
 /** Role card + journal per Muse on the Satu Meja board. */
@@ -72,7 +77,12 @@ data class TeamRoleCard(
     val statusText: String = "",
     val lastUpdate: String = "",
     val updatedAtEpochMs: Long = System.currentTimeMillis(),
-    val journal: List<TeamHistoryEntry> = emptyList()
+    val journal: List<TeamHistoryEntry> = emptyList(),
+    /** Board (Ruang Ngopi group) this card belongs to; blank = legacy. */
+    val groupId: String = "",
+    /** Wake/sleep/recovering label shown on the card and health screen. */
+    val wakeStatus: String = "",
+    val heartbeatAtEpochMs: Long = 0L
 )
 
 data class EditorLock(
@@ -86,6 +96,7 @@ data class EditorLock(
     fun isExpired(now: Long): Boolean = now >= expiresAtEpochMs
 }
 
+/** DRIVE only marks legacy 1.9.0 metadata; new files are always LOCAL. */
 enum class TeamFileStorage { LOCAL, DRIVE }
 
 data class TeamFileVersion(
@@ -95,7 +106,7 @@ data class TeamFileVersion(
     val storage: TeamFileStorage,
     /** App-private content-addressed copy (also the offline cache). */
     val localPath: String = "",
-    /** SAF document URI inside the Satu Meja Drive folder. */
+    /** Legacy 1.9.0 Drive document URI, kept as inactive provenance only. */
     val driveUri: String = "",
     val uploadedBy: String = TEAM_OWNER_LABEL,
     val uploadedAtEpochMs: Long = System.currentTimeMillis(),
@@ -112,7 +123,11 @@ data class TeamFile(
     val versions: List<TeamFileVersion> = emptyList(),
     val createdBy: String = TEAM_OWNER_LABEL,
     val createdAtEpochMs: Long = System.currentTimeMillis(),
-    val updatedAtEpochMs: Long = System.currentTimeMillis()
+    val updatedAtEpochMs: Long = System.currentTimeMillis(),
+    val sourceMessageKey: String = "",
+    val sourceLabel: String = "",
+    val sourceConfidence: Int = 0,
+    val autoExtracted: Boolean = false
 ) {
     val active: TeamFileVersion?
         get() = versions.firstOrNull { it.version == activeVersion && !it.superseded }
@@ -152,7 +167,11 @@ data class TeamDecision(
     val supersedesId: String = "",
     val supersededById: String = "",
     val createdBy: String = TEAM_OWNER_LABEL,
-    val createdAtEpochMs: Long = System.currentTimeMillis()
+    val createdAtEpochMs: Long = System.currentTimeMillis(),
+    val sourceMessageKey: String = "",
+    val sourceLabel: String = "",
+    val sourceConfidence: Int = 0,
+    val autoExtracted: Boolean = false
 )
 
 enum class TeamDataCategory(val label: String) {
@@ -195,7 +214,8 @@ enum class TeamNotifKind(val label: String) {
     FILE_RECEIVED("File diterima"),
     BLOCKER("Blocker"),
     DECISION("Keputusan baru"),
-    CONNECTOR_CHANGED("Konektor terhubung/terputus")
+    CONNECTOR_CHANGED("Konektor terhubung/terputus"),
+    CONFIRMATION("Perlu konfirmasi papan")
 }
 
 data class TeamNotification(
@@ -206,6 +226,50 @@ data class TeamNotification(
     val atEpochMs: Long = System.currentTimeMillis(),
     val read: Boolean = false,
     val dedupeKey: String = ""
+)
+
+/** One auto-fill extraction, with its chat source, for the board UI. */
+data class BoardSourceUpdate(
+    val id: String = UUID.randomUUID().toString(),
+    val groupId: String = "",
+    val messageKey: String = "",
+    val senderAccountId: String = "",
+    val senderLabel: String = "",
+    val atEpochMs: Long = System.currentTimeMillis(),
+    val kind: String = "",
+    val summary: String = "",
+    val confidence: Int = 0,
+    val applied: Boolean = true
+)
+
+/**
+ * Ambiguous or conflicting extraction waiting for the owner's decision.
+ * The board truth is never changed silently by one of these.
+ */
+data class PendingBoardConfirmation(
+    val id: String = UUID.randomUUID().toString(),
+    val groupId: String = "",
+    val kind: String = "",
+    val title: String = "",
+    val detail: String = "",
+    val reason: String = "",
+    val confidence: Int = 0,
+    val sourceMessageKey: String = "",
+    val sourceLabel: String = "",
+    val senderLabel: String = "",
+    val createdAtEpochMs: Long = System.currentTimeMillis(),
+    val taskId: String = "",
+    val taskTitle: String = "",
+    val ownerAccountId: String = "",
+    val statusName: String = "",
+    val decisionTitle: String = "",
+    val decisionBody: String = "",
+    val supersedesId: String = "",
+    val role: String = "",
+    val roleAccountId: String = "",
+    val handoffToAccountId: String = "",
+    val dueAtEpochMs: Long = 0L,
+    val evidenceText: String = ""
 )
 
 data class TeamWorkspaceState(
@@ -224,11 +288,16 @@ data class TeamWorkspaceState(
     val connectorPermissions: List<ConnectorSharePermission> = emptyList(),
     val roleCards: List<TeamRoleCard> = emptyList(),
     val audit: List<TeamHistoryEntry> = emptyList(),
-    /** Satu Meja: SAF tree URI of the shared Google Drive folder. */
-    val driveFolderUri: String = "",
-    val driveFolderName: String = ""
+    /** Auto-fill provenance log (newest first, capped). */
+    val boardUpdates: List<BoardSourceUpdate> = emptyList(),
+    /** Ambiguous/conflicting extractions awaiting owner confirmation. */
+    val pendingConfirmations: List<PendingBoardConfirmation> = emptyList(),
+    /** Idempotency keys of chat messages already extracted (capped). */
+    val processedMessageKeys: List<String> = emptyList(),
+    /** Group that received migrated legacy (blank-group) 1.9.0 board data. */
+    val migratedLegacyGroupId: String = ""
 ) {
-    companion object { const val CURRENT_SCHEMA = 1 }
+    companion object { const val CURRENT_SCHEMA = 2 }
 }
 
 sealed interface LockResult {
@@ -456,15 +525,33 @@ object TeamLogic {
         mimeType: String,
         version: TeamFileVersion,
         actor: String,
-        now: Long = System.currentTimeMillis()
+        now: Long = System.currentTimeMillis(),
+        sourceMessageKey: String = "",
+        sourceLabel: String = "",
+        sourceConfidence: Int = 0,
+        autoExtracted: Boolean = false
     ): TeamWorkspaceState {
         val existing = fileId?.let { id -> state.files.firstOrNull { it.id == id } }
+            ?: state.files.firstOrNull {
+                it.groupId == groupId && it.name.equals(name, ignoreCase = true) &&
+                    it.active?.sha256 == version.sha256
+            }
+        // Same content re-registered (e.g. chat reprocessed): no new version.
+        if (existing != null && existing.active?.sha256 == version.sha256 &&
+            fileId == null
+        ) {
+            return state
+        }
         return if (existing == null) {
             val file = TeamFile(
                 groupId = groupId, name = name, mimeType = mimeType,
                 activeVersion = 1,
                 versions = listOf(version.copy(version = 1, superseded = false)),
-                createdBy = actor, createdAtEpochMs = now, updatedAtEpochMs = now
+                createdBy = actor, createdAtEpochMs = now, updatedAtEpochMs = now,
+                sourceMessageKey = sourceMessageKey,
+                sourceLabel = sourceLabel,
+                sourceConfidence = sourceConfidence,
+                autoExtracted = autoExtracted
             )
             var next = state.copy(files = listOf(file) + state.files)
             next = notify(
@@ -476,6 +563,11 @@ object TeamLogic {
         } else {
             val nextVersion = (existing.versions.maxOfOrNull { it.version } ?: 0) + 1
             val updated = existing.copy(
+                sourceMessageKey = sourceMessageKey.ifBlank { existing.sourceMessageKey },
+                sourceLabel = sourceLabel.ifBlank { existing.sourceLabel },
+                sourceConfidence = if (sourceConfidence > 0) sourceConfidence
+                else existing.sourceConfidence,
+                autoExtracted = autoExtracted || existing.autoExtracted,
                 name = name.ifBlank { existing.name },
                 mimeType = mimeType.ifBlank { existing.mimeType },
                 activeVersion = nextVersion,
@@ -653,18 +745,230 @@ object TeamLogic {
     }
 
 
+
+    // ---- per-group board (1.9.1): one Ruang Ngopi group = one board ----
+
+    fun boardTasks(state: TeamWorkspaceState, groupId: String): List<TeamTask> =
+        state.tasks.filter { it.groupId == groupId }
+
+    fun boardFiles(state: TeamWorkspaceState, groupId: String): List<TeamFile> =
+        state.files.filter { it.groupId == groupId }
+
+    fun boardDecisions(state: TeamWorkspaceState, groupId: String): List<TeamDecision> =
+        state.decisions.filter { it.groupId == groupId }
+
+    fun boardRoleCards(state: TeamWorkspaceState, groupId: String): List<TeamRoleCard> =
+        state.roleCards.filter { it.groupId == groupId }
+
+    fun boardConfirmations(
+        state: TeamWorkspaceState, groupId: String
+    ): List<PendingBoardConfirmation> =
+        state.pendingConfirmations.filter { it.groupId == groupId }
+
+    fun boardSourceUpdates(
+        state: TeamWorkspaceState, groupId: String
+    ): List<BoardSourceUpdate> =
+        state.boardUpdates.filter { it.groupId == groupId }
+
+    /**
+     * Migrate a 1.9.0 board safely: blank-group tasks/files/decisions/role
+     * cards move to [targetGroupId] (active group, else first group), the
+     * Google Drive connector disappears from the registry, and legacy Drive
+     * file metadata is marked inactive without deleting tasks, decisions,
+     * files, or receipts. Idempotent.
+     */
+    fun migrateLegacyBoard(
+        state: TeamWorkspaceState,
+        targetGroupId: String,
+        now: Long = System.currentTimeMillis()
+    ): TeamWorkspaceState {
+        if (targetGroupId.isBlank()) return state
+        fun groupOf(existing: String): String =
+            existing.ifBlank { targetGroupId }
+        val files = state.files.map { file ->
+            file.copy(
+                groupId = groupOf(file.groupId),
+                versions = file.versions.map { version ->
+                    when {
+                        version.storage == TeamFileStorage.DRIVE &&
+                            version.localPath.isNotBlank() -> version.copy(
+                            storage = TeamFileStorage.LOCAL,
+                            note = version.note.ifBlank {
+                                "Sumber lama Drive tidak aktif; salinan lokal dipakai"
+                            }
+                        )
+                        version.storage == TeamFileStorage.DRIVE -> version.copy(
+                            note = version.note.ifBlank {
+                                "Sumber lama Drive tidak aktif; metadata dipertahankan"
+                            }
+                        )
+                        else -> version
+                    }
+                }
+            )
+        }
+        val migrated = state.copy(
+            schemaVersion = TeamWorkspaceState.CURRENT_SCHEMA,
+            tasks = state.tasks.map { it.copy(groupId = groupOf(it.groupId)) },
+            files = files,
+            decisions = state.decisions.map { it.copy(groupId = groupOf(it.groupId)) },
+            approvals = state.approvals.map { it.copy(groupId = groupOf(it.groupId)) },
+            roleCards = state.roleCards.map { it.copy(groupId = groupOf(it.groupId)) },
+            connectors = state.connectors.filterNot {
+                ConnectorLogic.isRemovedDriveConnector(it)
+            },
+            connectorPermissions = state.connectorPermissions.filterNot {
+                ConnectorLogic.isRemovedDriveConnectorId(it.connectorId)
+            },
+            migratedLegacyGroupId = state.migratedLegacyGroupId.ifBlank { targetGroupId }
+        )
+        return if (migrated == state) state else migrated.copy(
+            audit = migrated.audit + TeamHistoryEntry(
+                now, "Satu Meja", "Papan dimigrasi per grup",
+                "Data lama masuk papan grup aktif; konektor Google Drive dihapus"
+            )
+        )
+    }
+
+    /** Ensure every active-group member has a role card on this board. */
+    fun ensureGroupRoleCards(
+        state: TeamWorkspaceState,
+        groupId: String,
+        members: List<Pair<String, String>>,
+        now: Long = System.currentTimeMillis()
+    ): TeamWorkspaceState {
+        if (groupId.isBlank()) return state
+        var next = state
+        members.forEach { (accountId, label) ->
+            val exists = next.roleCards.any {
+                it.accountId == accountId && it.groupId == groupId
+            }
+            if (!exists) {
+                val legacy = next.roleCards.firstOrNull {
+                    it.accountId == accountId && it.groupId.isBlank()
+                }
+                next = if (legacy != null) {
+                    next.copy(roleCards = next.roleCards.map {
+                        if (it === legacy) it.copy(groupId = groupId, name = label)
+                        else it
+                    })
+                } else {
+                    next.copy(
+                        roleCards = next.roleCards + TeamRoleCard(
+                            accountId = accountId, name = label,
+                            groupId = groupId, updatedAtEpochMs = now
+                        )
+                    )
+                }
+            }
+        }
+        return next
+    }
+
+    /** Owners/handoff targets/lock holders of unfinished tasks in a group. */
+    fun activeTaskOwnerIds(state: TeamWorkspaceState, groupId: String): Set<String> {
+        val active = boardTasks(state, groupId)
+            .filter { it.status != TeamTaskStatus.DONE }
+        val owners = active.flatMap {
+            listOf(it.ownerAccountId, it.handoffToAccountId)
+        }.filter { it.isNotBlank() && it != TEAM_OWNER_ID }.toMutableSet()
+        val surfaces = active.map { taskSurface(it.id) }.toSet()
+        state.locks.filter { it.surfaceKey in surfaces }
+            .forEach { owners += it.holderAccountId }
+        return owners - TEAM_OWNER_ID
+    }
+
+    /**
+     * Wake lease holders inside the active group: active stage owners plus
+     * recent handoff recipients (grace window after handoff). Accounts
+     * outside the active group never hold a lease.
+     */
+    fun wakeLeaseAccountIds(
+        state: TeamWorkspaceState,
+        groupId: String,
+        groupMemberIds: Set<String>,
+        now: Long = System.currentTimeMillis(),
+        handoffGraceMs: Long = 10 * 60 * 1000L
+    ): Set<String> {
+        val leases = activeTaskOwnerIds(state, groupId).toMutableSet()
+        boardTasks(state, groupId)
+            .filter {
+                it.handoffToAccountId.isNotBlank() &&
+                    it.status != TeamTaskStatus.DONE &&
+                    now - it.updatedAtEpochMs in 0..handoffGraceMs
+            }
+            .forEach { leases += it.handoffToAccountId }
+        return leases.intersect(groupMemberIds)
+    }
+
+    /** Move the editor lock to the task's current owner (or release it). */
+    fun syncTaskLockToOwner(
+        state: TeamWorkspaceState,
+        taskId: String,
+        ownerAccountId: String,
+        ownerLabel: String,
+        now: Long = System.currentTimeMillis()
+    ): TeamWorkspaceState {
+        val surface = taskSurface(taskId)
+        val without = state.copy(locks = state.locks.filterNot { it.surfaceKey == surface })
+        if (ownerAccountId.isBlank() || ownerAccountId == TEAM_OWNER_ID) return without
+        return without.copy(
+            locks = without.locks + EditorLock(
+                surfaceKey = surface,
+                holderAccountId = ownerAccountId,
+                holderLabel = ownerLabel,
+                acquiredAtEpochMs = now,
+                heartbeatAtEpochMs = now,
+                expiresAtEpochMs = now + TEAM_LOCK_TTL_MS
+            )
+        )
+    }
+
+    /** Heartbeat/wake label on a member's role card (no journal spam). */
+    fun heartbeatRoleCard(
+        state: TeamWorkspaceState,
+        groupId: String,
+        accountId: String,
+        accountLabel: String,
+        wakeStatus: String,
+        now: Long = System.currentTimeMillis()
+    ): TeamWorkspaceState {
+        val existing = state.roleCards.firstOrNull {
+            it.accountId == accountId && it.groupId == groupId
+        }
+        return if (existing == null) {
+            state.copy(
+                roleCards = state.roleCards + TeamRoleCard(
+                    accountId = accountId, name = accountLabel, groupId = groupId,
+                    wakeStatus = wakeStatus, heartbeatAtEpochMs = now,
+                    updatedAtEpochMs = now
+                )
+            )
+        } else {
+            state.copy(roleCards = state.roleCards.map {
+                if (it === existing) it.copy(
+                    name = accountLabel.ifBlank { it.name },
+                    wakeStatus = wakeStatus,
+                    heartbeatAtEpochMs = now
+                ) else it
+            })
+        }
+    }
+
     // ---- Satu Meja board: single source of truth for group prompts ----
 
     /**
-     * Relevant active-board summary for one account, respecting sharing
-     * permissions. Chat is discussion; this board is the truth.
+     * Compact, token-saving summary of THIS group's board for one account,
+     * respecting sharing permissions: active tasks, active decisions,
+     * active file versions, blockers, and the recipient's own stage only.
+     * The board is auto-filled from this group's Ruang Ngopi chat.
      */
     fun boardSummary(
         state: TeamWorkspaceState,
         groupId: String,
         accountId: String,
         accountLabels: Map<String, String> = emptyMap(),
-        maxItems: Int = 12
+        maxItems: Int = 8
     ): String {
         fun label(id: String): String = when {
             id == TEAM_OWNER_ID -> TEAM_OWNER_LABEL
@@ -672,124 +976,132 @@ object TeamLogic {
             else -> accountLabels[id] ?: id
         }
         val lines = mutableListOf<String>()
-        lines += "PAPAN SATU MEJA (sumber kebenaran kerja tim). " +
-            "Chat hanya diskusi/pemicu; tugas, pemilik, status, file versi aktif, " +
-            "keputusan terakhir, dan bukti selesai dibaca dari papan ini. " +
-            "Bila chat bertentangan dengan papan/keputusan aktif, papan menang " +
-            "dan konfliknya ditandai untuk pemilik."
+        lines += "PAPAN SATU MEJA grup ini (terisi otomatis dari chat Ruang Ngopi " +
+            "grup ini; sumber kebenaran tugas/pemilik/status/file/keputusan/bukti). " +
+            "Bila chat bertentangan dengan keputusan aktif, papan menang dan " +
+            "konfliknya masuk antrean konfirmasi pemilik."
 
         if (canView(state, TeamDataCategory.DECISIONS, accountId)) {
-            val decisions = activeDecisions(state)
-                .filter { it.groupId.isBlank() || it.groupId == groupId }
-                .take(maxItems)
+            val decisions = boardDecisions(state, groupId)
+                .filter { it.status == TeamDecisionStatus.ACTIVE }
+                .take(5)
             if (decisions.isNotEmpty()) {
                 lines += "Keputusan berlaku:"
-                decisions.forEach { lines += "- ${it.title}: ${it.body.take(200)}" }
+                decisions.forEach { lines += "- ${it.title}: ${it.body.take(140)}" }
             }
         }
         if (canView(state, TeamDataCategory.TASKS, accountId)) {
-            val tasks = state.tasks
-                .filter { it.groupId.isBlank() || it.groupId == groupId }
-                .sortedWith(
-                    compareBy<TeamTask> { it.status == TeamTaskStatus.DONE }
-                        .thenByDescending { it.updatedAtEpochMs }
-                )
+            val tasks = boardTasks(state, groupId)
+                .filter { it.status != TeamTaskStatus.DONE }
+                .sortedByDescending { it.updatedAtEpochMs }
                 .take(maxItems)
             if (tasks.isNotEmpty()) {
-                lines += "Tugas di papan:"
+                lines += "Tugas aktif:"
                 tasks.forEach { task ->
                     val lock = activeLock(state, taskSurface(task.id))
                     lines += "- [${task.status.label}] ${task.title} " +
                         "(pemilik: ${label(task.ownerAccountId)}" +
                         (if (task.dueAtEpochMs > 0) ", tenggat: ${task.dueAtEpochMs}" else "") +
-                        (if (lock != null) ", dikunci editor: ${lock.holderLabel}" else "") +
+                        (if (lock != null) ", kunci editor: ${lock.holderLabel}" else "") +
                         (if (task.evidenceText.isNotBlank())
-                            ", bukti: ${task.evidenceText.take(120)}" else "") + ")"
+                            ", bukti: ${task.evidenceText.take(100)}" else "") + ")"
+                }
+            }
+            val blockers = boardTasks(state, groupId)
+                .filter { it.status == TeamTaskStatus.BLOCKER }
+                .take(5)
+            if (blockers.isNotEmpty()) {
+                lines += "Blocker: " + blockers.joinToString("; ") {
+                    "${it.title} (${label(it.ownerAccountId)})"
                 }
             }
         }
         if (canView(state, TeamDataCategory.FILES, accountId)) {
-            val files = state.files
-                .filter { it.groupId.isBlank() || it.groupId == groupId }
-                .take(maxItems)
+            val files = boardFiles(state, groupId).take(5)
             if (files.isNotEmpty()) {
-                lines += "File bersama (versi aktif tunggal):"
+                lines += "File bersama lokal (versi aktif tunggal):"
                 files.forEach { file ->
                     lines += "- ${file.name} v${file.activeVersion} " +
-                        "(${file.active?.storage?.name ?: "?"}, " +
-                        "oleh ${file.active?.uploadedBy ?: "-"})"
+                        "oleh ${file.active?.uploadedBy ?: "-"}"
                 }
             }
         }
-        val myTasks = state.tasks.filter {
-            it.ownerAccountId == accountId || it.handoffToAccountId == accountId
-        }.filter { it.status != TeamTaskStatus.DONE }
+        val myTasks = boardTasks(state, groupId).filter {
+            (it.ownerAccountId == accountId || it.handoffToAccountId == accountId) &&
+                it.status != TeamTaskStatus.DONE
+        }
         if (myTasks.isNotEmpty()) {
             lines += "Tahap/tugas milikmu (boleh kamu edit, tunduk kunci editor):"
-            myTasks.take(maxItems).forEach { task ->
+            myTasks.take(5).forEach { task ->
                 val gate = stageGateBlocker(state, task)
                 lines += "- ${task.title} [${task.status.label}]" +
                     (if (task.stageName.isNotBlank()) " tahap ${task.stageName}" else "") +
                     (if (gate != null) "; bukti yang harus diserahkan: $gate"
-                     else "; bukti selesai: isi bukti/file di papan") +
-                    ". Bagian Muse lain read-only; perubahan workflow besar " +
-                    "usulkan sebagai keputusan baru yang menggantikan lama."
+                     else "; serahkan bukti selesai/file lokal di papan") +
+                    ". Bagian Muse lain read-only."
             }
         }
-        if (state.roleCards.isNotEmpty()) {
-            lines += "Kartu peran tim:"
-            state.roleCards.take(maxItems).forEach { card ->
+        val cards = boardRoleCards(state, groupId)
+            .filter { it.role.isNotBlank() || it.lastUpdate.isNotBlank() }
+            .take(6)
+        if (cards.isNotEmpty()) {
+            lines += "Kartu peran grup ini:"
+            cards.forEach { card ->
                 lines += "- ${card.name} (${card.role.ifBlank { "peran belum diisi" }}): " +
-                    "${card.statusText} — update terakhir: ${card.lastUpdate.take(160)}"
+                    "${card.statusText} — ${card.lastUpdate.take(120)}"
             }
         }
-        lines += "Setelah bekerja, perbarui kartu peranmu di papan dengan satu baris: " +
-            "UPDATE PAPAN: peran=<peranmu>; status=<status>; hasil=<hasil + file/receipt>; " +
-            "blocker=<blocker atau ->; handoff=<Muse berikutnya atau ->. " +
-            "Update di papan, bukan hanya chat."
-        val connectors = ConnectorLogic.registry(state)
-            .filter { ConnectorLogic.canUseConnector(state, it.id, accountId) }
-            .take(maxItems)
-        if (connectors.isNotEmpty()) {
-            lines += "Rak Konektor yang boleh kamu pakai:"
-            connectors.forEach {
-                lines += "- ${it.name} (${it.provider}): ${it.status.label}"
-            }
+        val pending = boardConfirmations(state, groupId).size
+        if (pending > 0) {
+            lines += "Ada $pending update ambigu/konflik menunggu konfirmasi pemilik; " +
+                "jangan anggap itu sudah berlaku."
         }
-        if (lines.size == 1) {
-            lines += "Papan kosong atau izin berbagi untuk akun ini belum dibuka pemilik."
+        lines += "Di akhir balasan, tulis update ringkas natural 1-2 kalimat " +
+            "(mis. \"Narasi selesai, file narasi.txt sudah jadi. Blocker menunggu " +
+            "thumbnail. Handoff ke Muse 2 untuk review.\"). Papan mengekstraknya " +
+            "otomatis; baris UPDATE PAPAN: peran=...; status=...; hasil=...; " +
+            "blocker=...; handoff=... juga boleh, tidak wajib format kaku."
+        if (lines.size <= 2) {
+            lines += "Papan grup ini masih kosong atau izin berbagi belum dibuka pemilik."
         }
-        return lines.joinToString("\n").take(6000)
+        return lines.joinToString("\n").take(2600)
     }
 
     /**
-     * Heuristic chat-vs-board conflict flags for the owner. The board wins;
+     * Heuristic chat-vs-board conflict flags for one group. The board wins;
      * conflicts are surfaced, never silently applied from chat.
      */
     fun chatBoardConflicts(
         state: TeamWorkspaceState,
-        text: String
+        text: String,
+        groupId: String = ""
     ): List<String> {
         val normalized = text.lowercase()
         val conflicts = mutableListOf<String>()
-        state.decisions
+        val decisions = if (groupId.isBlank()) state.decisions
+        else boardDecisions(state, groupId)
+        val tasks = if (groupId.isBlank()) state.tasks else boardTasks(state, groupId)
+        val files = if (groupId.isBlank()) state.files else boardFiles(state, groupId)
+        decisions
             .filter { it.status != TeamDecisionStatus.ACTIVE }
             .forEach { decision ->
                 val title = decision.title.lowercase().trim()
-                if (title.length >= 8 && normalized.contains(title)) {
-                    conflicts += "Chat menyebut keputusan “${decision.title}” yang " +
+                if (title.length >= 8 && normalized.contains(title) &&
+                    !normalized.contains("batal")
+                ) {
+                    conflicts += "Chat menyebut keputusan \u201c${decision.title}\u201d yang " +
                         "sudah ${decision.status.label.lowercase()}; keputusan aktif di papan menang."
                 }
             }
         val claimsDone = listOf("sudah selesai", "telah selesai", "done", "beres")
             .any { normalized.contains(it) }
         if (claimsDone) {
-            state.tasks
+            tasks
                 .filter { it.status != TeamTaskStatus.DONE }
                 .forEach { task ->
                     val title = task.title.lowercase().trim()
                     if (title.length >= 8 && normalized.contains(title)) {
-                        conflicts += "Chat mengklaim tugas “${task.title}” selesai, " +
+                        conflicts += "Chat mengklaim tugas \u201c${task.title}\u201d selesai, " +
                             "tetapi papan menunjukkan status ${task.status.label}."
                     }
                 }
@@ -797,7 +1109,7 @@ object TeamLogic {
         val versionClaim = Regex("""\bv(\d+)\b""").find(normalized)
             ?.groupValues?.getOrNull(1)?.toIntOrNull()
         if (versionClaim != null) {
-            state.files.forEach { file ->
+            files.forEach { file ->
                 if (normalized.contains(file.name.lowercase()) &&
                     versionClaim != file.activeVersion
                 ) {
@@ -1093,7 +1405,10 @@ object TeamLogic {
         actor: String,
         now: Long = System.currentTimeMillis()
     ): TeamWorkspaceState {
-        val existing = state.roleCards.firstOrNull { it.accountId == card.accountId }
+        val existing = state.roleCards.firstOrNull {
+            it.accountId == card.accountId &&
+                (it.groupId == card.groupId || it.groupId.isBlank() || card.groupId.isBlank())
+        }
         val saved = card.copy(
             updatedAtEpochMs = now,
             journal = (existing?.journal ?: card.journal) + TeamHistoryEntry(
@@ -1103,7 +1418,7 @@ object TeamLogic {
         )
         return state.copy(
             roleCards = if (existing == null) state.roleCards + saved
-            else state.roleCards.map { if (it.accountId == card.accountId) saved else it }
+            else state.roleCards.map { if (it === existing) saved else it }
         )
     }
 
@@ -1118,9 +1433,14 @@ object TeamLogic {
         role: String,
         statusText: String,
         update: String,
-        now: Long = System.currentTimeMillis()
+        now: Long = System.currentTimeMillis(),
+        groupId: String = "",
+        wakeStatus: String = ""
     ): TeamWorkspaceState {
-        val existing = state.roleCards.firstOrNull { it.accountId == accountId }
+        val existing = state.roleCards.firstOrNull {
+            it.accountId == accountId &&
+                (groupId.isBlank() || it.groupId == groupId || it.groupId.isBlank())
+        }
         var next = upsertRoleCard(
             state,
             TeamRoleCard(
@@ -1129,7 +1449,10 @@ object TeamLogic {
                 role = role.ifBlank { existing?.role ?: "" },
                 statusText = statusText.ifBlank { existing?.statusText ?: "" },
                 lastUpdate = update,
-                journal = existing?.journal ?: emptyList()
+                journal = existing?.journal ?: emptyList(),
+                groupId = groupId.ifBlank { existing?.groupId ?: "" },
+                wakeStatus = wakeStatus.ifBlank { existing?.wakeStatus ?: "" },
+                heartbeatAtEpochMs = now
             ),
             accountLabel, now
         )
@@ -1206,8 +1529,44 @@ object TeamWorkspaceCodec {
     fun encode(state: TeamWorkspaceState): String {
         val root = JSONObject()
         root.put("schemaVersion", state.schemaVersion)
-        root.put("driveFolderUri", state.driveFolderUri)
-        root.put("driveFolderName", state.driveFolderName)
+        root.put("migratedLegacyGroupId", state.migratedLegacyGroupId)
+        root.put("processedMessageKeys", JSONArray(state.processedMessageKeys))
+        root.put("boardUpdates", JSONArray().apply {
+            state.boardUpdates.forEach { u ->
+                put(JSONObject().apply {
+                    put("id", u.id); put("groupId", u.groupId)
+                    put("messageKey", u.messageKey)
+                    put("senderAccountId", u.senderAccountId)
+                    put("senderLabel", u.senderLabel); put("at", u.atEpochMs)
+                    put("kind", u.kind); put("summary", u.summary)
+                    put("confidence", u.confidence); put("applied", u.applied)
+                })
+            }
+        })
+        root.put("pendingConfirmations", JSONArray().apply {
+            state.pendingConfirmations.forEach { c ->
+                put(JSONObject().apply {
+                    put("id", c.id); put("groupId", c.groupId)
+                    put("kind", c.kind); put("title", c.title)
+                    put("detail", c.detail); put("reason", c.reason)
+                    put("confidence", c.confidence)
+                    put("sourceMessageKey", c.sourceMessageKey)
+                    put("sourceLabel", c.sourceLabel)
+                    put("senderLabel", c.senderLabel)
+                    put("createdAt", c.createdAtEpochMs)
+                    put("taskId", c.taskId); put("taskTitle", c.taskTitle)
+                    put("ownerAccountId", c.ownerAccountId)
+                    put("statusName", c.statusName)
+                    put("decisionTitle", c.decisionTitle)
+                    put("decisionBody", c.decisionBody)
+                    put("supersedesId", c.supersedesId)
+                    put("role", c.role); put("roleAccountId", c.roleAccountId)
+                    put("handoffToAccountId", c.handoffToAccountId)
+                    put("dueAt", c.dueAtEpochMs)
+                    put("evidenceText", c.evidenceText)
+                })
+            }
+        })
         root.put("tasks", JSONArray().apply {
             state.tasks.forEach { task ->
                 put(JSONObject().apply {
@@ -1227,6 +1586,10 @@ object TeamWorkspaceCodec {
                     put("stageName", task.stageName)
                     put("requiresFileReceipt", task.requiresFileReceipt)
                     put("handoffToAccountId", task.handoffToAccountId)
+                    put("sourceMessageKey", task.sourceMessageKey)
+                    put("sourceLabel", task.sourceLabel)
+                    put("sourceConfidence", task.sourceConfidence)
+                    put("autoExtracted", task.autoExtracted)
                 })
             }
         })
@@ -1251,6 +1614,10 @@ object TeamWorkspaceCodec {
                     put("createdBy", file.createdBy)
                     put("createdAt", file.createdAtEpochMs)
                     put("updatedAt", file.updatedAtEpochMs)
+                    put("sourceMessageKey", file.sourceMessageKey)
+                    put("sourceLabel", file.sourceLabel)
+                    put("sourceConfidence", file.sourceConfidence)
+                    put("autoExtracted", file.autoExtracted)
                     put("versions", JSONArray().apply {
                         file.versions.forEach { v ->
                             put(JSONObject().apply {
@@ -1293,6 +1660,10 @@ object TeamWorkspaceCodec {
                     put("supersededById", d.supersededById)
                     put("createdBy", d.createdBy)
                     put("createdAt", d.createdAtEpochMs)
+                    put("sourceMessageKey", d.sourceMessageKey)
+                    put("sourceLabel", d.sourceLabel)
+                    put("sourceConfidence", d.sourceConfidence)
+                    put("autoExtracted", d.autoExtracted)
                 })
             }
         })
@@ -1352,6 +1723,9 @@ object TeamWorkspaceCodec {
                     put("lastUpdate", card.lastUpdate)
                     put("updatedAt", card.updatedAtEpochMs)
                     put("journal", historyJson(card.journal))
+                    put("groupId", card.groupId)
+                    put("wakeStatus", card.wakeStatus)
+                    put("heartbeatAt", card.heartbeatAtEpochMs)
                 })
             }
         })
@@ -1405,7 +1779,11 @@ object TeamWorkspaceCodec {
                     stageIndex = o.optInt("stageIndex"),
                     stageName = o.optString("stageName"),
                     requiresFileReceipt = o.optBoolean("requiresFileReceipt"),
-                    handoffToAccountId = o.optString("handoffToAccountId")
+                    handoffToAccountId = o.optString("handoffToAccountId"),
+                    sourceMessageKey = o.optString("sourceMessageKey"),
+                    sourceLabel = o.optString("sourceLabel"),
+                    sourceConfidence = o.optInt("sourceConfidence"),
+                    autoExtracted = o.optBoolean("autoExtracted")
                 )
             }
         } ?: emptyList()
@@ -1450,7 +1828,11 @@ object TeamWorkspaceCodec {
                     versions = versions,
                     createdBy = o.optString("createdBy", TEAM_OWNER_LABEL),
                     createdAtEpochMs = o.optLong("createdAt"),
-                    updatedAtEpochMs = o.optLong("updatedAt")
+                    updatedAtEpochMs = o.optLong("updatedAt"),
+                    sourceMessageKey = o.optString("sourceMessageKey"),
+                    sourceLabel = o.optString("sourceLabel"),
+                    sourceConfidence = o.optInt("sourceConfidence"),
+                    autoExtracted = o.optBoolean("autoExtracted")
                 )
             }
         } ?: emptyList()
@@ -1487,7 +1869,11 @@ object TeamWorkspaceCodec {
                     supersedesId = o.optString("supersedesId"),
                     supersededById = o.optString("supersededById"),
                     createdBy = o.optString("createdBy", TEAM_OWNER_LABEL),
-                    createdAtEpochMs = o.optLong("createdAt")
+                    createdAtEpochMs = o.optLong("createdAt"),
+                    sourceMessageKey = o.optString("sourceMessageKey"),
+                    sourceLabel = o.optString("sourceLabel"),
+                    sourceConfidence = o.optInt("sourceConfidence"),
+                    autoExtracted = o.optBoolean("autoExtracted")
                 )
             }
         } ?: emptyList()
@@ -1551,7 +1937,7 @@ object TeamWorkspaceCodec {
             connectors = root.optJSONArray("connectors")?.let { array ->
                 List(array.length()) { i ->
                     ConnectorCodec.decodeConnector(array.getJSONObject(i))
-                }
+                }.filterNot { ConnectorLogic.isRemovedDriveConnector(it) }
             } ?: emptyList(),
             connectorReceipts = root.optJSONArray("connectorReceipts")?.let { array ->
                 List(array.length()) { i ->
@@ -1573,13 +1959,68 @@ object TeamWorkspaceCodec {
                         statusText = o.optString("statusText"),
                         lastUpdate = o.optString("lastUpdate"),
                         updatedAtEpochMs = o.optLong("updatedAt"),
-                        journal = parseHistory(o.optJSONArray("journal"))
+                        journal = parseHistory(o.optJSONArray("journal")),
+                        groupId = o.optString("groupId"),
+                        wakeStatus = o.optString("wakeStatus"),
+                        heartbeatAtEpochMs = o.optLong("heartbeatAt")
                     )
                 }
             } ?: emptyList(),
             audit = parseHistory(root.optJSONArray("audit")),
-            driveFolderUri = root.optString("driveFolderUri"),
-            driveFolderName = root.optString("driveFolderName")
+            // Legacy driveFolderUri/driveFolderName keys are ignored on
+            // purpose: the Google Drive connector was removed in 1.9.1.
+            boardUpdates = root.optJSONArray("boardUpdates")?.let { array ->
+                List(array.length()) { i ->
+                    val o = array.getJSONObject(i)
+                    BoardSourceUpdate(
+                        id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
+                        groupId = o.optString("groupId"),
+                        messageKey = o.optString("messageKey"),
+                        senderAccountId = o.optString("senderAccountId"),
+                        senderLabel = o.optString("senderLabel"),
+                        atEpochMs = o.optLong("at"),
+                        kind = o.optString("kind"),
+                        summary = o.optString("summary"),
+                        confidence = o.optInt("confidence"),
+                        applied = o.optBoolean("applied", true)
+                    )
+                }
+            } ?: emptyList(),
+            pendingConfirmations = root.optJSONArray("pendingConfirmations")?.let { array ->
+                List(array.length()) { i ->
+                    val o = array.getJSONObject(i)
+                    PendingBoardConfirmation(
+                        id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
+                        groupId = o.optString("groupId"),
+                        kind = o.optString("kind"),
+                        title = o.optString("title"),
+                        detail = o.optString("detail"),
+                        reason = o.optString("reason"),
+                        confidence = o.optInt("confidence"),
+                        sourceMessageKey = o.optString("sourceMessageKey"),
+                        sourceLabel = o.optString("sourceLabel"),
+                        senderLabel = o.optString("senderLabel"),
+                        createdAtEpochMs = o.optLong("createdAt"),
+                        taskId = o.optString("taskId"),
+                        taskTitle = o.optString("taskTitle"),
+                        ownerAccountId = o.optString("ownerAccountId"),
+                        statusName = o.optString("statusName"),
+                        decisionTitle = o.optString("decisionTitle"),
+                        decisionBody = o.optString("decisionBody"),
+                        supersedesId = o.optString("supersedesId"),
+                        role = o.optString("role"),
+                        roleAccountId = o.optString("roleAccountId"),
+                        handoffToAccountId = o.optString("handoffToAccountId"),
+                        dueAtEpochMs = o.optLong("dueAt"),
+                        evidenceText = o.optString("evidenceText")
+                    )
+                }
+            } ?: emptyList(),
+            processedMessageKeys = root.optJSONArray("processedMessageKeys")?.let { array ->
+                List(array.length()) { i -> array.optString(i) }
+                    .filter { it.isNotBlank() }
+            } ?: emptyList(),
+            migratedLegacyGroupId = root.optString("migratedLegacyGroupId")
         )
     }
 }

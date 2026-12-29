@@ -83,7 +83,9 @@ enum class AccountHealthState {
     /** Session expired or no Muse cookie: needs login first. */
     NOT_LOGGED_IN,
     /** Renderer died; WebView must be recreated. */
-    RENDERER_DEAD
+    RENDERER_DEAD,
+    /** Blank/renderer-gone page is being recovered with backoff. */
+    RECOVERING
 }
 
 data class AccountHealth(
@@ -150,6 +152,31 @@ class MuseWebViewManager {
     /** Last sanitized URL persisted per account, to skip repeat writes. */
     private val lastSavedUrlByAccount = ConcurrentHashMap<String, String>()
 
+    // ---- 1.9.1 strict sleep + wake lease + blank recovery ----
+    /** Members of the active Ruang Ngopi group; only they may stay awake. */
+    @Volatile var activeGroupMemberIds: Set<String> = emptySet()
+    /** Stage owners / editor-lock holders inside the active group. */
+    @Volatile var leaseAccountIds: Set<String> = emptySet()
+    /** UI hook: "Memulihkan…", "Gagal memulihkan", or "" when healthy. */
+    var onRecoveryStatus: ((String, String) -> Unit)? = null
+    private val recoveringAccountIds: MutableSet<String> =
+        ConcurrentHashMap.newKeySet()
+    private val recoveryFailedAccountIds: MutableSet<String> =
+        ConcurrentHashMap.newKeySet()
+    private val recoveryAttempts = ConcurrentHashMap<String, Int>()
+    private val lastRecoveryReloadAtMs = ConcurrentHashMap<String, Long>()
+    private val lastDomHeartbeatAtMs = ConcurrentHashMap<String, Long>()
+    private val preservedDrafts = ConcurrentHashMap<String, String>()
+    private var heartbeatScheduled = false
+    private val heartbeatRunnable = object : Runnable {
+        override fun run() {
+            heartbeatScheduled = false
+            if (!isAppInForeground) return
+            checkDomHeartbeats()
+            scheduleDomHeartbeat()
+        }
+    }
+
     /**
      * Whether the app itself is in the foreground. The UI should mirror
      * onResume/onPause here; camera/mic requests are denied while false
@@ -158,7 +185,13 @@ class MuseWebViewManager {
     var isAppInForeground: Boolean = true
         set(value) {
             field = value
-            if (!value) denyAllPendingPermissions()
+            if (!value) {
+                denyAllPendingPermissions()
+                mainHandler.removeCallbacks(heartbeatRunnable)
+                heartbeatScheduled = false
+            } else {
+                scheduleDomHeartbeat()
+            }
         }
 
     /**
@@ -481,6 +514,7 @@ class MuseWebViewManager {
     fun healthStatus(accountId: String, hasMuseCookie: Boolean? = null): AccountHealth {
         val isWarm = cachedWebViews.containsKey(accountId)
         val state = when {
+            accountId in recoveringAccountIds -> AccountHealthState.RECOVERING
             accountId in rendererGoneAccountIdSet -> AccountHealthState.RENDERER_DEAD
             accountId in sessionExpiredAccountIds -> AccountHealthState.NOT_LOGGED_IN
             hasMuseCookie == false -> AccountHealthState.NOT_LOGGED_IN
@@ -737,6 +771,12 @@ class MuseWebViewManager {
                         rendererGoneAccountIdSet.remove(account.id)
                         saveLastMuseUrl(context, account.id, url)
                         injectObserverOnce(account.id, view)
+                        if (recoveringAccountIds.remove(account.id)) {
+                            recoveryFailedAccountIds.remove(account.id)
+                            recoveryAttempts.remove(account.id)
+                            onRecoveryStatus?.invoke(account.id, "")
+                        }
+                        restorePreservedDraft(account.id, view)
                     }
                 }
 
@@ -764,7 +804,11 @@ class MuseWebViewManager {
                     // account stayed blank. Invoke exactly once.
                     val callback = rendererGoneCallbacks[account.id]
                     rendererGoneAccountIdSet.add(account.id)
+                    recoveringAccountIds.add(account.id)
                     lastRendererGoneAtMs[account.id] = System.currentTimeMillis()
+                    onRecoveryStatus?.invoke(
+                        account.id, "Memulihkan halaman (renderer mati)…"
+                    )
                     destroyWebView(account.id, clearCache = false, rendererGone = true)
                     callback?.invoke()
                     return true
@@ -1867,17 +1911,258 @@ class MuseWebViewManager {
     }
 
     fun resumeAllWarmWebViews() {
-        // Only foreground/pinned/protected accounts stay awake; resuming
-        // every warm WebView defeats the warm cap and drains RAM/battery.
-        // Accounts already awake are left untouched.
+        // Strict sleep: only the manually opened foreground account and
+        // active-group members (pinned/lease) stay awake. Warm accounts
+        // outside the active group are paused here and slept by
+        // enforceStrictSleep; heartbeat/recovery never wakes them.
         cachedWebViews.forEach { (id, webView) ->
-            if (id == foregroundAccountId || id in pinnedAccountIds || id in protectedAccountIds) {
+            val mayStayAwake = id == foregroundAccountId ||
+                (id in activeGroupMemberIds &&
+                    (id in pinnedAccountIds || id in protectedAccountIds ||
+                        id in leaseAccountIds))
+            if (mayStayAwake) {
                 resumeWebViewIfPaused(id, webView)
             } else {
                 pauseWebViewIfNeeded(id, webView)
             }
         }
+        scheduleDomHeartbeat()
     }
+
+    /**
+     * Sleep one background account (cookies/profile survive). Refuses for
+     * the foreground account and wake-lease holders inside the group.
+     */
+    fun sleepAccount(accountId: String): Boolean {
+        if (accountId == foregroundAccountId) return false
+        if (accountId in leaseAccountIds &&
+            accountId in activeGroupMemberIds
+        ) {
+            return false
+        }
+        if (!cachedWebViews.containsKey(accountId)) return true
+        destroyWebView(accountId, clearCache = false)
+        return true
+    }
+
+    /**
+     * Enforce the strict rule now: every warm background account outside
+     * the active group sleeps. Returns how many were slept.
+     */
+    fun enforceStrictSleep(): Int {
+        val victims = cachedWebViews.keys.filter { accountId ->
+            WakePolicy.mustSleep(
+                accountId = accountId,
+                activeGroupMemberIds = activeGroupMemberIds,
+                leaseAccountIds = leaseAccountIds,
+                dispatchAccountIds = pinnedAccountIds,
+                foregroundAccountId = foregroundAccountId,
+                idleDelayPassed = false
+            )
+        }
+        victims.forEach { destroyWebView(it, clearCache = false) }
+        return victims.size
+    }
+
+    fun isRecovering(accountId: String): Boolean =
+        accountId in recoveringAccountIds
+
+    fun isRecoveryFailed(accountId: String): Boolean =
+        accountId in recoveryFailedAccountIds
+
+    private fun scheduleDomHeartbeat() {
+        if (heartbeatScheduled || !isAppInForeground) return
+        heartbeatScheduled = true
+        mainHandler.postDelayed(
+            heartbeatRunnable, WebViewRecoveryPolicy.HEARTBEAT_INTERVAL_MS
+        )
+    }
+
+    /**
+     * Lightweight DOM heartbeat, foreground only: visible account + wake
+     * lease group members. Blank/white-screen pages enter controlled
+     * recovery; sleeping/outside-group accounts are never touched.
+     */
+    fun checkDomHeartbeats() {
+        if (!isAppInForeground) return
+        cachedWebViews.keys.toList().forEach { accountId ->
+            if (WebViewRecoveryPolicy.shouldHeartbeat(
+                    accountId, isAppInForeground, foregroundAccountId,
+                    activeGroupMemberIds, leaseAccountIds
+                )
+            ) {
+                checkDomHeartbeat(accountId)
+            }
+        }
+    }
+
+    /** Verify renderer/DOM right after resume, before showing a blank page. */
+    fun verifyOnResume() {
+        if (!isAppInForeground) return
+        resumeAllWarmWebViews()
+        checkDomHeartbeats()
+    }
+
+    fun checkDomHeartbeat(accountId: String) {
+        val webView = cachedWebViews[accountId] ?: return
+        val now = System.currentTimeMillis()
+        val lastBeat = lastDomHeartbeatAtMs[accountId] ?: 0L
+        lastDomHeartbeatAtMs[accountId] = now
+        val url = webView.url ?: ""
+        if (url.isBlank() || url == "about:blank") {
+            maybeRecover(
+                accountId,
+                WebViewRecoveryPolicy.DomHeartbeat(
+                    url = url, idleMs = now - lastBeat,
+                    rendererGone = accountId in rendererGoneAccountIdSet
+                )
+            )
+            return
+        }
+        if (!MuseSecurityPolicy.isTrustedMuseUrl(url)) return
+        webView.evaluateJavascript(
+            "(function(){try{var t=(document.body&&document.body.innerText)||'';" +
+                "var c=document.querySelector('textarea,[contenteditable=\"true\"]');" +
+                "return t.trim().length+'|'+document.readyState+'|'+(c?1:0);}catch(e){return '0|complete|0';}})()"
+        ) { raw ->
+            val parts = (raw ?: "").trim('"').split('|')
+            val heartbeat = WebViewRecoveryPolicy.DomHeartbeat(
+                url = url,
+                bodyTextLength = parts.getOrNull(0)?.toIntOrNull() ?: 0,
+                readyState = parts.getOrNull(1) ?: "",
+                hasComposer = parts.getOrNull(2) == "1",
+                rendererGone = accountId in rendererGoneAccountIdSet,
+                isLoading = accountId in loadingAccountIds,
+                idleMs = now - lastBeat
+            )
+            maybeRecover(accountId, heartbeat)
+        }
+    }
+
+    private fun maybeRecover(
+        accountId: String,
+        heartbeat: WebViewRecoveryPolicy.DomHeartbeat,
+        manual: Boolean = false
+    ): Boolean {
+        // Recovery never wakes an outside-group background account.
+        if (accountId != foregroundAccountId &&
+            accountId !in activeGroupMemberIds
+        ) {
+            return false
+        }
+        val now = System.currentTimeMillis()
+        val decision = WebViewRecoveryPolicy.decide(
+            heartbeat,
+            attempts = recoveryAttempts[accountId] ?: 0,
+            lastReloadAtEpochMs = lastRecoveryReloadAtMs[accountId] ?: 0L,
+            now = now,
+            manual = manual
+        )
+        return when (decision.decision) {
+            WebViewRecoveryPolicy.Decision.HEALTHY -> {
+                if (recoveringAccountIds.remove(accountId)) {
+                    onRecoveryStatus?.invoke(accountId, "")
+                }
+                false
+            }
+            WebViewRecoveryPolicy.Decision.WAIT -> {
+                recoveringAccountIds.add(accountId)
+                onRecoveryStatus?.invoke(
+                    accountId, "Memulihkan halaman, menunggu jeda aman…"
+                )
+                mainHandler.postDelayed(
+                    { checkDomHeartbeat(accountId) }, decision.waitMs
+                )
+                true
+            }
+            WebViewRecoveryPolicy.Decision.GIVE_UP -> {
+                recoveringAccountIds.remove(accountId)
+                recoveryFailedAccountIds.add(accountId)
+                onRecoveryStatus?.invoke(
+                    accountId,
+                    "Halaman masih blank. Ketuk Muat ulang untuk mencoba lagi."
+                )
+                false
+            }
+            WebViewRecoveryPolicy.Decision.RELOAD -> {
+                recoverAccount(accountId, manual)
+                true
+            }
+        }
+    }
+
+    /**
+     * Controlled recovery reload: preserves the composer draft and the
+     * login session/cookies, never resends a message or repeats a task.
+     */
+    fun recoverAccount(accountId: String, manual: Boolean = false): Boolean {
+        val webView = cachedWebViews[accountId] ?: return false
+        if (accountId != foregroundAccountId &&
+            accountId !in activeGroupMemberIds
+        ) {
+            return false
+        }
+        recoveringAccountIds.add(accountId)
+        recoveryFailedAccountIds.remove(accountId)
+        onRecoveryStatus?.invoke(accountId, "Memulihkan halaman…")
+        val now = System.currentTimeMillis()
+        recoveryAttempts[accountId] =
+            if (manual) 1 else (recoveryAttempts[accountId] ?: 0) + 1
+        lastRecoveryReloadAtMs[accountId] = now
+        captureDraftThenReload(accountId, webView)
+        return true
+    }
+
+    private fun captureDraftThenReload(accountId: String, webView: WebView) {
+        val reload = {
+            webView.post {
+                resumeWebViewIfPaused(accountId, webView)
+                val url = webView.url
+                if (url.isNullOrBlank() || url == "about:blank") {
+                    webView.loadUrl("https://muse.ai")
+                } else {
+                    webView.reload()
+                }
+            }
+        }
+        if (!MuseSecurityPolicy.isTrustedMuseUrl(webView.url)) {
+            reload()
+            return
+        }
+        webView.evaluateJavascript(
+            "(function(){try{var els=document.querySelectorAll(" +
+                "'textarea,[contenteditable=\"true\"]');" +
+                "for(var i=0;i<els.length;i++){var v=els[i].value||els[i].innerText||'';" +
+                "if(v.trim())return v;}return '';}catch(e){return '';}})()"
+        ) { raw ->
+            val draft = WebViewRecoveryPolicy.sanitizeDraft(
+                (raw ?: "").trim('"')
+                    .replace("\\n", "\n")
+                    .replace("\\"", "\"")
+            )
+            if (draft.isNotBlank()) preservedDrafts[accountId] = draft
+            reload()
+        }
+    }
+
+    private fun restorePreservedDraft(accountId: String, webView: WebView) {
+        val draft = preservedDrafts.remove(accountId) ?: return
+        if (draft.isBlank()) return
+        val quoted = JSONObject.quote(draft)
+        webView.postDelayed({
+            webView.evaluateJavascript(
+                "(function(){try{var els=document.querySelectorAll(" +
+                    "'textarea,[contenteditable=\"true\"]');" +
+                    "for(var i=0;i<els.length;i++){var el=els[i];" +
+                    "var cur=el.value||el.innerText||'';if(cur.trim())continue;" +
+                    "if('value' in el){el.value=$quoted;}else{el.innerText=$quoted;}" +
+                    "el.dispatchEvent(new Event('input',{bubbles:true}));" +
+                    "return true;}return false;}catch(e){return false;}})()",
+                null
+            )
+        }, 1200L)
+    }
+
 
     private fun setWebViewFocusability(webView: WebView, allowFocus: Boolean) {
         if (!allowFocus) {
@@ -1977,27 +2262,21 @@ class MuseWebViewManager {
      * The foreground account is never a victim.
      */
     private fun pickEvictionVictim(exceptId: String?): String? {
-        var best: String? = null
-        var bestTier = Int.MAX_VALUE
-        var bestPaused = false
-        for (id in cachedWebViews.keys) {
-            if (id == exceptId || id == foregroundAccountId) continue
-            val tier = when {
-                id in pinnedAccountIds -> 2
-                id in protectedAccountIds -> 1
-                else -> 0
+        val candidates = cachedWebViews.keys
+            .filter { it != exceptId }
+            .map { accountId ->
+                WakePolicy.EvictionCandidate(
+                    accountId = accountId,
+                    isForeground = accountId == foregroundAccountId,
+                    hasLease = accountId in leaseAccountIds &&
+                        accountId in activeGroupMemberIds,
+                    isPinned = accountId in pinnedAccountIds,
+                    isGroupMember = accountId in activeGroupMemberIds ||
+                        accountId in protectedAccountIds,
+                    isPaused = accountId in pausedAccountIds
+                )
             }
-            val paused = id in pausedAccountIds
-            val better = tier < bestTier ||
-                (tier == bestTier && paused && !bestPaused)
-            if (better) {
-                best = id
-                bestTier = tier
-                bestPaused = paused
-                if (tier == 0 && paused) break // cannot do better; LRU order
-            }
-        }
-        return best
+        return WakePolicy.evictionVictim(candidates)
     }
 
     /**
@@ -2043,6 +2322,12 @@ class MuseWebViewManager {
         backgroundAccountIds.remove(profileId)
         observerInjectedAccountIds.remove(profileId)
         loadingAccountIds.remove(profileId)
+        if (!rendererGone) {
+            recoveringAccountIds.remove(profileId)
+            recoveryFailedAccountIds.remove(profileId)
+            recoveryAttempts.remove(profileId)
+            lastRecoveryReloadAtMs.remove(profileId)
+        }
         foregroundEventCallbackOwners.remove(profileId)
         abortDownloadSessionsForAccount(profileId)
         if (foregroundAccountId == profileId) foregroundAccountId = null
@@ -2129,15 +2414,10 @@ class MuseWebViewManager {
     }
 
     fun reloadAccount(accountId: String): Boolean {
-        val webView = cachedWebViews[accountId] ?: return false
-        webView.post {
-            if (webView.url.isNullOrBlank() || webView.url == "about:blank") {
-                webView.loadUrl("https://muse.ai")
-            } else {
-                webView.reload()
-            }
-        }
-        return true
+        if (!cachedWebViews.containsKey(accountId)) return false
+        // Manual reload still preserves draft/session and is never used to
+        // wake an outside-group background account.
+        return recoverAccount(accountId, manual = true)
     }
 
     fun destroyAll() {

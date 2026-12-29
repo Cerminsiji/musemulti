@@ -50,7 +50,6 @@ import androidx.compose.ui.unit.sp
 import com.museai.container.ConnectorLogic
 import com.museai.container.ConnectorSharePermission
 import com.museai.container.ConnectorStatus
-import com.museai.container.DriveFolderStatus
 import com.museai.container.RoutineApproval
 import com.museai.container.SharePermission
 import com.museai.container.TEAM_ALL_MEMBERS
@@ -95,8 +94,15 @@ fun TeamWorkspacePage(
     accounts: List<MuseAccount>,
     groups: List<WarkopGroup>,
     activeGroupId: String,
+    activeGroupName: String = "Ruang Ngopi",
+    groupMemberIds: Set<String> = emptySet(),
+    warmAccountIds: Set<String> = emptySet(),
+    recoveryStatuses: Map<String, String> = emptyMap(),
     modifier: Modifier = Modifier
 ) {
+    val memberAccounts = accounts.filter {
+        groupMemberIds.isEmpty() || it.id in groupMemberIds
+    }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state = store.state
@@ -110,17 +116,6 @@ fun TeamWorkspacePage(
     fun toast(message: String) {
         Toast.makeText(context, message, Toast.LENGTH_LONG).show()
         store.setStatus(message)
-    }
-
-    val drivePicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocumentTree()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            scope.launch {
-                val message = withContext(Dispatchers.IO) { store.setDriveFolder(uri) }
-                toast(message)
-            }
-        }
     }
 
     Column(
@@ -139,67 +134,44 @@ fun TeamWorkspacePage(
             color = MuseColors.TextPrimary
         )
         Text(
-            "Satu meja kerja bersama. Semua Muse melihat papan yang sama: " +
-                "tugas, pemilik, status, file, keputusan terakhir, bukti selesai. " +
-                "Chat untuk diskusi, kebenaran kerja ada di papan ini.",
+            "Papan grup aktif: $activeGroupName. Terisi otomatis dari " +
+                "Ruang Ngopi grup ini — tugas, peran, status, blocker, " +
+                "keputusan, file lokal, dan handoff diekstrak dari chat tim. " +
+                "Ganti grup, papannya ikut berganti.",
             style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
             color = MuseColors.TextSecondary
         )
         Spacer(Modifier.height(8.dp))
 
-        // Satu Meja connector card (Google Drive bersama tim)
-        val driveStatus = remember(state.driveFolderUri, state) { store.driveStatus() }
+        val pendingCount = state.pendingConfirmations
+            .count { it.groupId == activeGroupId }
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = MuseColors.SurfaceWhite,
             border = BorderStroke(1.dp, MuseColors.BorderSubtle),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "Satu Meja",
-                            fontWeight = FontWeight.Bold, fontSize = 15.sp,
-                            color = MuseColors.TextPrimary
-                        )
-                        Text(
-                            "Google Drive bersama tim" +
-                                if (state.driveFolderName.isNotBlank())
-                                    " • folder: ${state.driveFolderName}" else "",
-                            fontSize = 11.sp, color = MuseColors.TextSecondary
-                        )
-                        Text(
-                            driveStatus.label,
-                            fontSize = 11.sp,
-                            color = if (driveStatus == DriveFolderStatus.READY)
-                                MuseColors.StatusLiveText else MuseColors.StatusDangerText,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SmallButton(
-                        if (state.driveFolderUri.isBlank()) "Pilih folder Drive"
-                        else "Ganti folder"
-                    ) { drivePicker.launch(null) }
-                    if (state.driveFolderUri.isNotBlank()) {
-                        SmallButton("Sinkronkan") {
-                            scope.launch {
-                                val message = withContext(Dispatchers.IO) {
-                                    store.syncDrive()
-                                }
-                                toast(message)
-                            }
-                        }
-                    }
-                }
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    "Semua Muse duduk di satu meja warkop: tugas, file, dan keputusan " +
-                        "di tengah meja, terlihat bersama. Tidak ada versi tersembunyi " +
-                        "di laci masing-masing. Tanpa password Google.",
-                    fontSize = 10.sp, color = MuseColors.TextMuted
+                    "Terisi otomatis dari Ruang Ngopi • $activeGroupName",
+                    fontWeight = FontWeight.Bold, fontSize = 14.sp,
+                    color = MuseColors.TextPrimary
                 )
+                Text(
+                    "Anggota papan = anggota grup ini (${memberAccounts.size}). " +
+                        "File bersama tersimpan lokal di aplikasi ini. " +
+                        "Akun di luar grup aktif tidur wajib; pemilik tahap " +
+                        "di grup ini dijaga bangun selama tugas berjalan.",
+                    fontSize = 11.sp, color = MuseColors.TextSecondary
+                )
+                if (pendingCount > 0) {
+                    Text(
+                        "$pendingCount update ambigu/konflik menunggu " +
+                            "konfirmasi kamu di tab Tugas.",
+                        fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                        color = MuseColors.StatusDangerText
+                    )
+                }
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -214,7 +186,7 @@ fun TeamWorkspacePage(
             Chip(TEAM_OWNER_LABEL, actingAccountId == TEAM_OWNER_ID) {
                 actingAccountId = TEAM_OWNER_ID
             }
-            accounts.forEach { account ->
+            memberAccounts.forEach { account ->
                 Chip(account.label, actingAccountId == account.id) {
                     actingAccountId = account.id
                 }
@@ -241,20 +213,21 @@ fun TeamWorkspacePage(
         Box(Modifier.weight(1f)) {
             when (tab) {
                 TeamTab.TASKS -> TasksTab(
-                    store, accounts, accountLabels, activeGroupId,
-                    actingAccountId, actingLabel, ::toast
+                    store, memberAccounts, accountLabels, activeGroupId,
+                    actingAccountId, actingLabel, ::toast,
+                    warmAccountIds, recoveryStatuses
                 )
                 TeamTab.FILES -> FilesTab(
                     store, activeGroupId, actingAccountId, actingLabel, ::toast
                 )
                 TeamTab.CONNECTORS -> ConnectorsTab(
-                    store, accounts, actingAccountId, actingLabel, ::toast
+                    store, memberAccounts, actingAccountId, actingLabel, ::toast
                 )
                 TeamTab.DECISIONS -> DecisionsTab(
                     store, activeGroupId, actingLabel, ::toast
                 )
                 TeamTab.PERMISSIONS -> PermissionsTab(
-                    store, accounts, actingLabel, ::toast
+                    store, memberAccounts, actingLabel, ::toast
                 )
                 TeamTab.NOTIFICATIONS -> NotificationsTab(store)
             }
@@ -346,12 +319,96 @@ private fun StatusPill(text: String, danger: Boolean = false, ok: Boolean = fals
 
 
 @Composable
+private fun ConfirmationQueueSection(
+    store: TeamWorkspaceStore,
+    activeGroupId: String,
+    actingLabel: String,
+    toast: (String) -> Unit
+) {
+    val pending = store.state.pendingConfirmations
+        .filter { it.groupId == activeGroupId }
+    if (pending.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            "Antrean konfirmasi (${pending.size})",
+            fontWeight = FontWeight.Bold, fontSize = 15.sp,
+            color = MuseColors.TextPrimary
+        )
+        Text(
+            "Update ambigu/konflik dari chat tidak mengubah papan sebelum " +
+                "kamu terima.",
+            fontSize = 11.sp, color = MuseColors.TextSecondary
+        )
+        pending.forEach { item ->
+            Card {
+                Text(
+                    item.title, fontWeight = FontWeight.Bold, fontSize = 13.sp,
+                    color = MuseColors.TextPrimary
+                )
+                if (item.detail.isNotBlank()) {
+                    Text(item.detail, fontSize = 11.sp,
+                        color = MuseColors.TextSecondary)
+                }
+                Text(
+                    "Alasan: ${item.reason}",
+                    fontSize = 11.sp, color = MuseColors.StatusDangerText
+                )
+                Text(
+                    "Sumber: ${item.sourceLabel} • ${fmtDate(item.createdAtEpochMs)}" +
+                        " • keyakinan ${item.confidence}%",
+                    fontSize = 10.sp, color = MuseColors.TextMuted
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SmallButton("Terima") {
+                        store.acceptConfirmation(item.id, actingLabel)
+                        toast("Update diterima masuk papan.")
+                    }
+                    SmallButton("Tolak") {
+                        store.rejectConfirmation(item.id, actingLabel)
+                        toast("Update ditolak; papan tidak berubah.")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SourceUpdatesSection(
+    store: TeamWorkspaceStore,
+    activeGroupId: String
+) {
+    val updates = store.state.boardUpdates
+        .filter { it.groupId == activeGroupId }
+        .take(8)
+    if (updates.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            "Update otomatis terakhir dari Ruang Ngopi",
+            fontWeight = FontWeight.Bold, fontSize = 14.sp,
+            color = MuseColors.TextPrimary
+        )
+        updates.forEach { update ->
+            Text(
+                "${fmtDate(update.atEpochMs)} • ${update.senderLabel}: " +
+                    "${update.summary} (${update.confidence}%" +
+                    if (update.applied) ")" else ", menunggu konfirmasi)",
+                fontSize = 10.sp, color = MuseColors.TextMuted
+            )
+        }
+    }
+}
+
+@Composable
 private fun RoleCardsSection(
     store: TeamWorkspaceStore,
     accounts: List<MuseAccount>,
     actingAccountId: String,
     actingLabel: String,
-    toast: (String) -> Unit
+    toast: (String) -> Unit,
+    activeGroupId: String = "",
+    warmAccountIds: Set<String> = emptySet(),
+    recoveryStatuses: Map<String, String> = emptyMap()
 ) {
     val state = store.state
     var editingAccountId by remember { mutableStateOf<String?>(null) }
@@ -364,14 +421,19 @@ private fun RoleCardsSection(
             color = MuseColors.TextPrimary
         )
         Text(
-            "Tiap Muse menulis nama, peran, tugas, dan updatenya sendiri di " +
-                "papan. Contoh: Muse 1 — Editor dan Pembuat Narasi.",
+            "Peran dan jurnal terisi otomatis dari chat grup ini. " +
+                "Contoh: Muse 1 — Editor dan Pembuat Narasi. " +
+                "Aktif karena anggota grup aktif; di luar grup aktif tidur wajib.",
             fontSize = 11.sp, color = MuseColors.TextSecondary
         )
         accounts.forEach { account ->
-            val card = state.roleCards.firstOrNull { it.accountId == account.id }
+            val card = state.roleCards.firstOrNull {
+                it.accountId == account.id && it.groupId == activeGroupId
+            }
             val myTasks = state.tasks.filter {
-                it.ownerAccountId == account.id || it.handoffToAccountId == account.id
+                it.groupId == activeGroupId &&
+                    (it.ownerAccountId == account.id ||
+                        it.handoffToAccountId == account.id)
             }
             val activeTasks = myTasks.filter { it.status != TeamTaskStatus.DONE }
             val blockers = myTasks.filter { it.status == TeamTaskStatus.BLOCKER }
@@ -395,6 +457,23 @@ private fun RoleCardsSection(
                         card?.statusText?.ifBlank { "Belum update" }
                             ?: "Belum update",
                         danger = blockers.isNotEmpty()
+                    )
+                }
+                Text(
+                    recoveryStatuses[account.id]
+                        ?: card?.wakeStatus?.takeIf { it.isNotBlank() }
+                        ?: if (account.id in warmAccountIds) {
+                            "Aktif • anggota grup aktif"
+                        } else {
+                            "Antre bangun • anggota grup aktif"
+                        },
+                    fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                    color = MuseColors.AccentText
+                )
+                if ((card?.heartbeatAtEpochMs ?: 0L) > 0L) {
+                    Text(
+                        "Heartbeat papan: ${fmtDate(card!!.heartbeatAtEpochMs)}",
+                        fontSize = 10.sp, color = MuseColors.TextMuted
                     )
                 }
                 if (activeTasks.isNotEmpty()) {
@@ -479,7 +558,10 @@ private fun RoleCardsSection(
                                 role = role,
                                 statusText = statusText,
                                 lastUpdate = card?.lastUpdate ?: "",
-                                journal = card?.journal ?: emptyList()
+                                journal = card?.journal ?: emptyList(),
+                                groupId = activeGroupId,
+                                wakeStatus = card?.wakeStatus ?: "",
+                                heartbeatAtEpochMs = card?.heartbeatAtEpochMs ?: 0L
                             ),
                             actingLabel
                         )
@@ -521,7 +603,8 @@ private fun RoleCardsSection(
                             it, accountId, account?.label ?: accountId,
                             role = card?.role ?: "",
                             statusText = statusText,
-                            update = update
+                            update = update,
+                            groupId = activeGroupId
                         )
                     }
                     journalAccountId = null
@@ -545,7 +628,9 @@ private fun TasksTab(
     activeGroupId: String,
     actingAccountId: String,
     actingLabel: String,
-    toast: (String) -> Unit
+    toast: (String) -> Unit,
+    warmAccountIds: Set<String> = emptySet(),
+    recoveryStatuses: Map<String, String> = emptyMap()
 ) {
     val state = store.state
     var search by remember { mutableStateOf("") }
@@ -557,14 +642,24 @@ private fun TasksTab(
     var historyTaskId by remember { mutableStateOf<String?>(null) }
 
     val tasks = state.tasks.filter { task ->
-        (statusFilter == null || task.status == statusFilter) &&
+        task.groupId == activeGroupId &&
+            (statusFilter == null || task.status == statusFilter) &&
             (search.isBlank() || task.title.contains(search, true) ||
                 task.description.contains(search, true))
     }
 
     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
-            RoleCardsSection(store, accounts, actingAccountId, actingLabel, toast)
+            ConfirmationQueueSection(store, activeGroupId, actingLabel, toast)
+        }
+        item {
+            RoleCardsSection(
+                store, accounts, actingAccountId, actingLabel, toast,
+                activeGroupId, warmAccountIds, recoveryStatuses
+            )
+        }
+        item {
+            SourceUpdatesSection(store, activeGroupId)
         }
         item {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -591,8 +686,9 @@ private fun TasksTab(
             if (tasks.isEmpty()) {
                 item {
                     Text(
-                        "Belum ada tugas di papan. Buat tugas atau workflow " +
-                            "Riset/Produksi/Review/Upload.",
+                        "Belum ada tugas di papan grup ini. Tugas akan " +
+                            "terisi otomatis dari chat Ruang Ngopi, atau buat " +
+                            "manual sebagai koreksi.",
                         fontSize = 12.sp, color = MuseColors.TextSecondary
                     )
                 }
@@ -634,6 +730,13 @@ private fun TasksTab(
                             task.description, fontSize = 12.sp,
                             color = MuseColors.TextPrimary, maxLines = 3,
                             overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (task.autoExtracted) {
+                        Text(
+                            "Otomatis dari ${task.sourceLabel} • " +
+                                "keyakinan ${task.sourceConfidence}%",
+                            fontSize = 10.sp, color = MuseColors.TextMuted
                         )
                     }
                     if (task.evidenceText.isNotBlank() || task.evidenceFileId.isNotBlank()) {
@@ -743,7 +846,7 @@ private fun TasksTab(
         TaskDialog(
             initial = editing,
             accounts = accounts,
-            files = state.files,
+            files = state.files.filter { it.groupId == activeGroupId },
             onDismiss = { creating = false; editing = null },
             onSave = { task ->
                 val withGroup = task.copy(
@@ -1054,18 +1157,23 @@ private fun FilesTab(
             }
         }
         Text(
-            "Satu salinan di Satu Meja, versi aktif tunggal. Versi lama " +
-                "ditandai digantikan, tidak ada dua versi beredar.",
+            "Lampiran chat grup ini terdaftar otomatis ke file bersama " +
+                "lokal. Satu salinan lokal, versi aktif tunggal, receipt " +
+                "lokal. Versi lama ditandai digantikan.",
             fontSize = 11.sp, color = MuseColors.TextSecondary
         )
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (state.files.isEmpty()) {
+            val groupFiles = state.files.filter { it.groupId == activeGroupId }
+            if (groupFiles.isEmpty()) {
                 item {
-                    Text("Belum ada file bersama.", fontSize = 12.sp,
-                        color = MuseColors.TextSecondary)
+                    Text(
+                        "Belum ada file bersama lokal di grup ini. " +
+                            "Lampiran chat akan terdaftar otomatis.",
+                        fontSize = 12.sp, color = MuseColors.TextSecondary
+                    )
                 }
             }
-            items(state.files, key = { it.id }) { file ->
+            items(groupFiles, key = { it.id }) { file ->
                 val active = file.active
                 val fileReceipts = state.receipts.filter { it.fileId == file.id }
                 Card {
@@ -1079,7 +1187,11 @@ private fun FilesTab(
                         StatusPill("v${file.activeVersion} aktif", ok = true)
                     }
                     Text(
-                        "${active?.storage?.name ?: "-"} • ${fmtSize(active?.sizeBytes ?: 0)}" +
+                        (if (active?.storage?.name == "DRIVE") {
+                            "Sumber lama Drive tidak aktif"
+                        } else {
+                            "File bersama lokal"
+                        }) + " • ${fmtSize(active?.sizeBytes ?: 0)}" +
                             " • oleh ${active?.uploadedBy ?: "-"}" +
                             " • ${fmtDate(active?.uploadedAtEpochMs ?: 0)}",
                         fontSize = 11.sp, color = MuseColors.TextSecondary
@@ -1089,10 +1201,17 @@ private fun FilesTab(
                             "receipt: ${fileReceipts.count { it.openable }} bisa dibuka",
                         fontSize = 10.sp, color = MuseColors.TextMuted
                     )
+                    if (file.autoExtracted) {
+                        Text(
+                            "Otomatis dari ${file.sourceLabel} • " +
+                                "keyakinan ${file.sourceConfidence}%",
+                            fontSize = 10.sp, color = MuseColors.TextMuted
+                        )
+                    }
                     file.versions.sortedByDescending { it.version }.forEach { version ->
                         Text(
                             "v${version.version} ${if (version.superseded) "(digantikan)" else "(aktif)"}" +
-                                " • ${version.storage.name} • ${fmtSize(version.sizeBytes)}" +
+                                " • " + (if (version.storage.name == "DRIVE") "sumber lama tidak aktif" else "lokal") + " • ${fmtSize(version.sizeBytes)}" +
                                 " • ${version.uploadedBy}",
                             fontSize = 10.sp, color = MuseColors.TextMuted
                         )
@@ -1435,7 +1554,10 @@ private fun DecisionsTab(
     var creating by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
     val active = TeamLogic.activeDecisions(state)
-    val history = state.decisions.filter { it.status != TeamDecisionStatus.ACTIVE }
+        .filter { it.groupId == activeGroupId }
+    val history = state.decisions.filter {
+        it.groupId == activeGroupId && it.status != TeamDecisionStatus.ACTIVE
+    }
 
     Column(
         Modifier.fillMaxSize(),
@@ -1448,8 +1570,9 @@ private fun DecisionsTab(
             }
         }
         Text(
-            "Keputusan terakhir yang berlaku mengikat workflow. Instruksi baru " +
-                "menggantikan yang lama, yang lama otomatis ditandai.",
+            "Keputusan/pivot dari chat grup ini tercatat otomatis. " +
+                "Keputusan terbaru menggantikan yang lama setelah " +
+                "terkonfirmasi atau keyakinan tinggi.",
             fontSize = 11.sp, color = MuseColors.TextSecondary
         )
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1468,7 +1591,13 @@ private fun DecisionsTab(
                             color = MuseColors.TextPrimary)
                     }
                     Text(
-                        "Oleh ${decision.createdBy} • ${fmtDate(decision.createdAtEpochMs)}",
+                        "Oleh ${decision.createdBy} • ${fmtDate(decision.createdAtEpochMs)}" +
+                            if (decision.autoExtracted) {
+                                " • otomatis dari ${decision.sourceLabel}" +
+                                    " (${decision.sourceConfidence}%)"
+                            } else {
+                                ""
+                            },
                         fontSize = 10.sp, color = MuseColors.TextMuted
                     )
                     SmallButton("Batalkan keputusan") {
@@ -1789,8 +1918,9 @@ private fun NotificationsTab(store: TeamWorkspaceStore) {
             }
         }
         Text(
-            "Hanya tugas berubah, file diterima, blocker, keputusan baru, dan " +
-                "konektor terhubung/terputus. Bukan setiap pesan chat.",
+            "Hanya tugas berubah, file diterima, blocker, keputusan baru, " +
+                "konfirmasi papan, dan konektor terhubung/terputus. " +
+                "Bukan setiap pesan chat.",
             fontSize = 11.sp, color = MuseColors.TextSecondary
         )
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -160,6 +160,7 @@ enum class AccountHealthState(val label: String) {
     SLEEPING("Tidur"),
     NOT_LOGGED_IN("Belum login"),
     RENDERER_DEAD("Renderer mati"),
+    RECOVERING("Memulihkan"),
     FAILED("Gagal bangun")
 }
 

@@ -5,7 +5,6 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -17,21 +16,15 @@ import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
 
-enum class DriveFolderStatus(val label: String) {
-    NOT_PICKED("Folder Satu Meja belum dipilih"),
-    READY("Satu Meja terhubung"),
-    PERMISSION_LOST("Izin folder Drive dicabut, pilih folder lagi"),
-    UNREACHABLE("Folder Drive tidak terjangkau (offline?)")
-}
-
 /**
- * Persistence + Satu Meja (Google Drive via Storage Access Framework).
+ * Persistence + Satu Meja local board (1.9.1).
  *
- * The owner picks an already-shared Drive folder once; Warkop Muse keeps a
- * persistable URI permission. No Google password, no OAuth token, no
- * third-party backend. Files live once in that folder, the manifest
- * (warkop-team-manifest.json) carries locked versions + receipts, and a
- * content-addressed local cache keeps opened files available offline.
+ * One Ruang Ngopi group = one board, auto-filled from that group's chat.
+ * Shared files live once in app-local storage on this device, shared across
+ * the Muse accounts inside the app, with a single active version and local
+ * receipts. The Google Drive connector was removed: no folder picker, no
+ * Drive sync, no Drive manifest. Legacy Drive metadata is migrated to an
+ * inactive provenance note without deleting tasks/decisions/receipts.
  */
 class TeamWorkspaceStore(private val context: Context) {
 
@@ -76,8 +69,8 @@ class TeamWorkspaceStore(private val context: Context) {
     ): String = TeamLogic.boardSummary(state, groupId, accountId, accountLabels)
 
     /** Flag chat that contradicts the board; the board/decision wins. */
-    fun flagChatConflicts(text: String) {
-        val conflicts = TeamLogic.chatBoardConflicts(state, text)
+    fun flagChatConflicts(text: String, groupId: String = "") {
+        val conflicts = TeamLogic.chatBoardConflicts(state, text, groupId)
         if (conflicts.isEmpty()) return
         mutate { current ->
             var next = current
@@ -158,7 +151,7 @@ class TeamWorkspaceStore(private val context: Context) {
                 actor
             )
         }
-        statusMessage = "Tugas dibuat di Team Workspace: $title"
+        statusMessage = "Tugas dibuat manual di papan grup ini: $title"
     }
 
     fun createDecisionFromMessage(text: String, groupId: String, actor: String) {
@@ -193,308 +186,107 @@ class TeamWorkspaceStore(private val context: Context) {
         statusMessage = "Blocker dicatat di Team Workspace: $title"
     }
 
-    /** Apply a Muse reply's UPDATE PAPAN line to its role card journal. */
-    fun applyAgentBoardUpdate(accountId: String, accountLabel: String, reply: String) {
-        val update = TeamLogic.parseBoardUpdate(reply) ?: return
-        val text = listOf(
-            update.result,
-            if (update.blocker.isNotBlank()) "Blocker: ${update.blocker}" else "",
-            if (update.handoff.isNotBlank()) "Handoff: ${update.handoff}" else ""
-        ).filter { it.isNotBlank() }.joinToString(" • ")
-        mutate {
-            TeamLogic.addJournalUpdate(
-                it, accountId, accountLabel,
-                role = update.role,
-                statusText = update.statusText,
-                update = text.ifBlank { reply.take(200) }
+    /**
+     * Make sure this group's board exists: migrate legacy 1.9.0 data into
+     * the active/first group and create role cards for its members.
+     */
+    fun ensureGroupBoard(
+        groupId: String,
+        members: List<BoardAutoFill.MemberRef>
+    ) {
+        if (groupId.isBlank()) return
+        val needsMigration = state.schemaVersion <
+            TeamWorkspaceState.CURRENT_SCHEMA ||
+            state.tasks.any { it.groupId.isBlank() } ||
+            state.files.any { it.groupId.isBlank() } ||
+            state.decisions.any { it.groupId.isBlank() } ||
+            state.connectors.any { ConnectorLogic.isRemovedDriveConnector(it) }
+        val missingCards = members.any { member ->
+            state.roleCards.none {
+                it.accountId == member.accountId && it.groupId == groupId
+            }
+        }
+        if (!needsMigration && !missingCards) return
+        mutate { current ->
+            TeamLogic.ensureGroupRoleCards(
+                TeamLogic.migrateLegacyBoard(current, groupId),
+                groupId,
+                members.map { it.accountId to it.label }
             )
         }
-        if (update.blocker.isNotBlank()) {
-            mutate {
-                TeamLogic.notify(
-                    it, TeamNotifKind.BLOCKER,
-                    "Blocker dari $accountLabel", update.blocker,
-                    dedupeKey = "agent-blocker:$accountId:${update.blocker.hashCode()}"
-                )
-            }
-        }
-    }
-
-    // ---- Satu Meja: Drive folder (SAF) ----
-
-    fun driveStatus(): DriveFolderStatus {
-        val uriText = state.driveFolderUri
-        if (uriText.isBlank()) return DriveFolderStatus.NOT_PICKED
-        val uri = runCatching { Uri.parse(uriText) }.getOrNull()
-            ?: return DriveFolderStatus.PERMISSION_LOST
-        val persisted = context.contentResolver.persistedUriPermissions.any {
-            it.uri == uri && it.isReadPermission
-        }
-        if (!persisted) return DriveFolderStatus.PERMISSION_LOST
-        // Reachability is proven on sync/upload (IO thread); status here is
-        // permission-only so the UI never blocks on the Drive provider.
-        return DriveFolderStatus.READY
-    }
-
-    fun setDriveFolder(treeUri: Uri): String {
-        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
-            Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-        val taken = runCatching {
-            context.contentResolver.takePersistableUriPermission(treeUri, flags)
-            true
-        }.getOrDefault(false)
-        if (!taken) {
-            return "Izin folder tidak bisa disimpan. Pilih folder Google Drive lewat pemilih folder."
-        }
-        val name = queryDisplayName(treeUri) ?: "Folder Drive"
-        mutate { it.copy(driveFolderUri = treeUri.toString(), driveFolderName = name) }
-        val syncResult = syncDrive()
-        return "Satu Meja terhubung ke folder \"$name\". $syncResult"
-    }
-
-    private fun queryDisplayName(treeUri: Uri): String? = runCatching {
-        val docId = DocumentsContract.getTreeDocumentId(treeUri)
-        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-        context.contentResolver.query(
-            docUri,
-            arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
-            null, null, null
-        )?.use { cursor ->
-            if (cursor.moveToFirst()) cursor.getString(0) else null
-        }
-    }.getOrNull()
-
-    private data class DriveChild(
-        val documentId: String,
-        val name: String,
-        val mimeType: String,
-        val sizeBytes: Long
-    )
-
-    private fun listDriveChildren(treeUri: Uri): List<DriveChild> {
-        val docId = DocumentsContract.getTreeDocumentId(treeUri)
-        val childrenUri =
-            DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
-        val result = mutableListOf<DriveChild>()
-        context.contentResolver.query(
-            childrenUri,
-            arrayOf(
-                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                DocumentsContract.Document.COLUMN_MIME_TYPE,
-                DocumentsContract.Document.COLUMN_SIZE
-            ),
-            null, null, null
-        )?.use { cursor ->
-            while (cursor.moveToNext()) {
-                result += DriveChild(
-                    documentId = cursor.getString(0) ?: "",
-                    name = cursor.getString(1) ?: "",
-                    mimeType = cursor.getString(2) ?: "",
-                    sizeBytes = if (cursor.isNull(3)) -1L else cursor.getLong(3)
-                )
-            }
-        }
-        return result
-    }
-
-    private fun driveTreeUri(): Uri? =
-        state.driveFolderUri.takeIf { it.isNotBlank() }
-            ?.let { runCatching { Uri.parse(it) }.getOrNull() }
-
-    private fun manifestJson(): String = TeamWorkspaceCodec.encode(
-        state.copy(
-            locks = emptyList(),
-            notifications = emptyList(),
-            driveFolderUri = "",
-            driveFolderName = state.driveFolderName
-        )
-    )
-
-    /** Write/refresh the manifest inside the Satu Meja folder. Blocking IO. */
-    fun writeDriveManifest(): Boolean {
-        val treeUri = driveTreeUri() ?: return false
-        return runCatching {
-            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
-            val parentUri =
-                DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
-            val existing = listDriveChildren(treeUri)
-                .firstOrNull { it.name == MANIFEST_NAME }
-            val manifestUri = if (existing != null) {
-                DocumentsContract.buildDocumentUriUsingTree(treeUri, existing.documentId)
-            } else {
-                DocumentsContract.createDocument(
-                    context.contentResolver, parentUri, "application/json", MANIFEST_NAME
-                ) ?: return false
-            }
-            context.contentResolver.openOutputStream(manifestUri, "wt")?.use { out ->
-                out.write(manifestJson().toByteArray(Charsets.UTF_8))
-            } ?: return false
-            true
-        }.getOrDefault(false)
     }
 
     /**
-     * Pull the manifest from Satu Meja and merge. Newer task wins, file
-     * versions union with a single active version, superseded decisions win.
-     * Blocking IO; call off the main thread.
+     * Auto-fill this group's board from one chat message (owner or Muse).
+     * Idempotent per [BoardAutoFill.IngestInput.messageKey].
      */
-    fun syncDrive(): String {
-        val treeUri = driveTreeUri()
-            ?: return "Folder Satu Meja belum dipilih."
-        return try {
-            val manifest = listDriveChildren(treeUri)
-                .firstOrNull { it.name == MANIFEST_NAME }
-            if (manifest == null) {
-                val written = writeDriveManifest()
-                return if (written) {
-                    "Manifest Satu Meja dibuat di folder Drive."
-                } else {
-                    "Manifest belum ada dan gagal dibuat. Cek izin folder Drive."
-                }
-            }
-            val manifestUri =
-                DocumentsContract.buildDocumentUriUsingTree(treeUri, manifest.documentId)
-            val raw = context.contentResolver.openInputStream(manifestUri)
-                ?.bufferedReader()?.readText()
-                ?: return "Manifest Satu Meja tidak bisa dibaca."
-            val remote = TeamWorkspaceCodec.decode(raw)
-            var conflicts = 0
-            mutate { local -> mergeRemote(local, remote) { conflicts++ } }
-            writeDriveManifest()
-            if (conflicts > 0) {
-                "Sinkron Satu Meja selesai dengan $conflicts konflik versi; " +
-                    "versi lokal dipertahankan, cek notifikasi blocker."
-            } else {
-                "Sinkron Satu Meja selesai. Tugas, file, keputusan, dan receipt terbaru sudah digabung."
-            }
-        } catch (error: SecurityException) {
-            "Izin folder Drive dicabut. Pilih folder Satu Meja lagi."
-        } catch (error: Exception) {
-            "Sinkron Satu Meja gagal: ${error.message ?: "folder tidak terjangkau"}"
+    fun ingestChatMessage(input: BoardAutoFill.IngestInput) {
+        if (input.messageKey in state.processedMessageKeys) return
+        mutate { BoardAutoFill.ingest(it, input) }
+        val pending = state.pendingConfirmations.count {
+            it.groupId == input.groupId &&
+                it.sourceMessageKey == input.messageKey
+        }
+        if (pending > 0) {
+            statusMessage = "$pending update dari chat perlu konfirmasi di papan Satu Meja."
         }
     }
 
-    private fun mergeRemote(
-        local: TeamWorkspaceState,
-        remote: TeamWorkspaceState,
-        onConflict: () -> Unit
-    ): TeamWorkspaceState {
-        var next = local
-        // Tasks: newer updatedAt wins, history union by timestamp+action.
-        val tasksById = local.tasks.associateBy { it.id }.toMutableMap()
-        remote.tasks.forEach { remoteTask ->
-            val localTask = tasksById[remoteTask.id]
-            if (localTask == null) {
-                tasksById[remoteTask.id] = remoteTask
-            } else if (remoteTask.updatedAtEpochMs > localTask.updatedAtEpochMs) {
-                val history = (localTask.history + remoteTask.history)
-                    .distinctBy { "${it.atEpochMs}|${it.actor}|${it.action}" }
-                    .sortedBy { it.atEpochMs }
-                tasksById[remoteTask.id] = remoteTask.copy(history = history)
-            }
-        }
-        next = next.copy(tasks = tasksById.values.sortedByDescending { it.updatedAtEpochMs })
-
-        // Files: union versions; same version with different hash = conflict.
-        val filesById = local.files.associateBy { it.id }.toMutableMap()
-        remote.files.forEach { remoteFile ->
-            val localFile = filesById[remoteFile.id]
-            if (localFile == null) {
-                filesById[remoteFile.id] = normalizeActiveVersion(remoteFile)
-            } else {
-                val versions = localFile.versions.toMutableList()
-                remoteFile.versions.forEach { remoteVersion ->
-                    val same = versions.firstOrNull { it.version == remoteVersion.version }
-                    when {
-                        same == null -> versions += remoteVersion
-                        same.sha256 != remoteVersion.sha256 -> {
-                            onConflict()
-                            next = TeamLogic.notify(
-                                next, TeamNotifKind.BLOCKER,
-                                "Konflik versi file: ${localFile.name}",
-                                "Versi ${remoteVersion.version} di Drive berbeda hash " +
-                                    "dengan versi lokal. Versi lokal dipertahankan.",
-                                dedupeKey = "conflict:${localFile.id}:${remoteVersion.version}"
-                            )
-                        }
-                        same.driveUri.isBlank() && remoteVersion.driveUri.isNotBlank() -> {
-                            val index = versions.indexOf(same)
-                            versions[index] = same.copy(driveUri = remoteVersion.driveUri)
-                        }
-                    }
-                }
-                filesById[remoteFile.id] = normalizeActiveVersion(
-                    localFile.copy(versions = versions.sortedBy { it.version })
-                )
-            }
-        }
-        next = next.copy(files = filesById.values.sortedByDescending { it.updatedAtEpochMs })
-
-        // Receipts: union by id.
-        val receiptsById = (local.receipts + remote.receipts)
-            .associateBy { it.id }.values
-            .sortedByDescending { it.atEpochMs }
-        next = next.copy(receipts = receiptsById)
-
-        // Decisions: union; superseded/cancelled beats active.
-        val decisionsById = local.decisions.associateBy { it.id }.toMutableMap()
-        remote.decisions.forEach { remoteDecision ->
-            val localDecision = decisionsById[remoteDecision.id]
-            if (localDecision == null ||
-                (localDecision.status == TeamDecisionStatus.ACTIVE &&
-                    remoteDecision.status != TeamDecisionStatus.ACTIVE)
-            ) {
-                decisionsById[remoteDecision.id] = remoteDecision
-            }
-        }
-        next = next.copy(
-            decisions = decisionsById.values.sortedByDescending { it.createdAtEpochMs }
-        )
-
-        // Permissions + approvals: union, newer permission wins.
-        val permissions = (local.permissions + remote.permissions)
-            .groupBy { it.category to it.memberAccountId }
-            .values.map { group -> group.maxByOrNull { it.updatedAtEpochMs }!! }
-        val approvals = (local.approvals + remote.approvals)
-            .groupBy { it.id }.values.map { group ->
-                group.firstOrNull { it.revoked } ?: group.first()
-            }
-        next = next.copy(permissions = permissions, approvals = approvals)
-
-        // Rak Konektor registry: newer entry wins, receipts union,
-        // connector permissions newer wins. Everyone sees the same shelf.
-        val connectors = (local.connectors + remote.connectors)
-            .groupBy { it.id }.values
-            .map { group -> group.maxByOrNull { it.updatedAtEpochMs }!! }
-        val connectorReceipts = (local.connectorReceipts + remote.connectorReceipts)
-            .associateBy { it.id }.values
-            .sortedByDescending { it.atEpochMs }
-        val connectorPermissions =
-            (local.connectorPermissions + remote.connectorPermissions)
-                .groupBy { it.connectorId to it.memberAccountId }
-                .values.map { group -> group.maxByOrNull { it.updatedAtEpochMs }!! }
-        val roleCards = (local.roleCards + remote.roleCards)
-            .groupBy { it.accountId }.values
-            .map { group -> group.maxByOrNull { it.updatedAtEpochMs }!! }
-        next = next.copy(
-            roleCards = roleCards,
-            connectors = connectors,
-            connectorReceipts = connectorReceipts,
-            connectorPermissions = connectorPermissions
-        )
-        return next
+    fun acceptConfirmation(confirmationId: String, actor: String) {
+        mutate { BoardAutoFill.acceptConfirmation(it, confirmationId, actor) }
+        statusMessage = "Update diterima dan masuk papan Satu Meja."
     }
 
-    private fun normalizeActiveVersion(file: TeamFile): TeamFile {
-        if (file.versions.isEmpty()) return file
-        val active = file.versions.maxByOrNull { it.version }!!
-        return file.copy(
-            activeVersion = active.version,
-            versions = file.versions.map {
-                it.copy(superseded = it.version != active.version)
-            }
-        )
+    fun rejectConfirmation(confirmationId: String, actor: String) {
+        mutate { BoardAutoFill.rejectConfirmation(it, confirmationId, actor) }
+        statusMessage = "Update ditolak; papan tidak berubah."
+    }
+
+    /** Wake/sleep/recovering heartbeat on a member's role card. */
+    fun heartbeatAgent(
+        groupId: String,
+        accountId: String,
+        accountLabel: String,
+        wakeStatus: String
+    ) {
+        val card = state.roleCards.firstOrNull {
+            it.accountId == accountId && it.groupId == groupId
+        }
+        val now = System.currentTimeMillis()
+        if (card != null && card.wakeStatus == wakeStatus &&
+            now - card.heartbeatAtEpochMs < 45_000L
+        ) {
+            return
+        }
+        mutate {
+            TeamLogic.heartbeatRoleCard(
+                it, groupId, accountId, accountLabel, wakeStatus, now
+            )
+        }
+    }
+
+    /** Wake-lease holders inside the active group (stage/lock owners). */
+    fun wakeLeaseAccountIds(
+        groupId: String,
+        groupMemberIds: Set<String>
+    ): Set<String> = TeamLogic.wakeLeaseAccountIds(state, groupId, groupMemberIds)
+
+    /** Blocker notification when a lease agent cannot be woken. */
+    fun notifyAgentWakeFailed(
+        groupId: String,
+        accountId: String,
+        accountLabel: String
+    ) {
+        mutate {
+            TeamLogic.notify(
+                it, TeamNotifKind.BLOCKER,
+                "Agen $accountLabel tidak bangun",
+                "Punya tugas aktif di grup ini tetapi gagal dibangunkan " +
+                    "setelah percobaan bertahap. Cek Kesehatan Akun / " +
+                    "pengecualian optimalisasi baterai.",
+                dedupeKey = "wake-failed:$groupId:$accountId"
+            )
+        }
     }
 
     // ---- shared files ----
@@ -543,112 +335,141 @@ class TeamWorkspaceStore(private val context: Context) {
     }
 
     /**
-     * Add a shared file (or a new version of [existingFileId]).
-     * With Satu Meja connected the single copy goes to the Drive folder;
-     * otherwise it stays in the app-private content-addressed store.
-     * Blocking IO; call off the main thread. Returns a user message.
+     * Add a shared file (or a new version of [existingFileId]) to the
+     * app-local Satu Meja store. Blocking IO; call off the main thread.
+     * Returns a user message.
      */
     fun addSharedFile(
         sourceUri: Uri,
         groupId: String,
         actorLabel: String,
         existingFileId: String? = null
-    ): String {
+    ): String = addSharedFileInternal(
+        sourceUri, groupId, TEAM_OWNER_ID, actorLabel, existingFileId
+    ).first
+
+    /**
+     * Register a chat attachment automatically as a local shared file with
+     * an active version and a local receipt. Idempotent per message+name:
+     * reprocessing the same chat message never creates a duplicate version.
+     * Blocking IO; call off the main thread. Returns message to file id.
+     */
+    fun registerChatAttachment(
+        sourceUri: Uri,
+        groupId: String,
+        actorAccountId: String,
+        actorLabel: String,
+        messageKey: String
+    ): Pair<String, String?> {
+        val (name, _) = querySourceMeta(sourceUri)
+        val already = state.files.firstOrNull {
+            it.groupId == groupId && it.sourceMessageKey == messageKey &&
+                it.name.equals(name, ignoreCase = true)
+        }
+        if (already != null) {
+            return "File \"$name\" sudah terdaftar lokal v${already.activeVersion}." to
+                already.id
+        }
+        return addSharedFileInternal(
+            sourceUri, groupId, actorAccountId, actorLabel,
+            existingFileId = null, sourceMessageKey = messageKey,
+            sourceLabel = "Ruang Ngopi • $actorLabel", autoExtracted = true
+        )
+    }
+
+    private fun addSharedFileInternal(
+        sourceUri: Uri,
+        groupId: String,
+        actorAccountId: String,
+        actorLabel: String,
+        existingFileId: String?,
+        sourceMessageKey: String = "",
+        sourceLabel: String = "",
+        autoExtracted: Boolean = false
+    ): Pair<String, String?> {
         val (rawName, declaredSize) = querySourceMeta(sourceUri)
         val existing = existingFileId?.let { id ->
             state.files.firstOrNull { it.id == id }
         }
         val name = existing?.name ?: rawName
         if (TeamLogic.isDangerousFileName(name)) {
-            return "File ditolak: ekstensi berbahaya tidak boleh dibagikan di Satu Meja."
+            return "File ditolak: ekstensi berbahaya tidak boleh dibagikan di Satu Meja." to null
         }
         if (declaredSize > TEAM_MAX_FILE_BYTES) {
-            return "File ditolak: ukuran melebihi batas ${TEAM_MAX_FILE_BYTES / 1024 / 1024} MB."
+            return "File ditolak: ukuran melebihi batas ${TEAM_MAX_FILE_BYTES / 1024 / 1024} MB." to null
         }
         val mime = context.contentResolver.getType(sourceUri)
             ?: existing?.mimeType ?: "application/octet-stream"
         val nextVersion = (existing?.versions?.maxOfOrNull { it.version } ?: 0) + 1
 
-        // Always keep a content-addressed local copy (offline cache).
+        // One content-addressed copy in app-local storage, shared across
+        // the accounts in this app on this device.
         filesDir.mkdirs()
         val temp = File(filesDir, "upload-${System.currentTimeMillis()}.tmp")
         val (hash, size) = try {
             context.contentResolver.openInputStream(sourceUri)?.use { input ->
                 hashAndCopy(input, temp)
-            } ?: return "File sumber tidak bisa dibuka."
+            } ?: return "File sumber tidak bisa dibuka." to null
         } catch (error: Exception) {
             temp.delete()
-            return "Gagal membaca file: ${error.message}"
+            return "Gagal membaca file: ${error.message}" to null
         }
         val cached = File(filesDir, hash)
         if (cached.exists()) temp.delete() else temp.renameTo(cached)
-
-        var storage = TeamFileStorage.LOCAL
-        var driveUriText = ""
-        var driveNote = ""
-        val treeUri = driveTreeUri()
-        if (treeUri != null && driveStatus() == DriveFolderStatus.READY) {
-            val uploaded = runCatching {
-                val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
-                val parentUri =
-                    DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
-                val driveName = versionedDriveName(name, nextVersion, treeUri)
-                val docUri = DocumentsContract.createDocument(
-                    context.contentResolver, parentUri, mime, driveName
-                ) ?: error("Dokumen Drive gagal dibuat")
-                context.contentResolver.openOutputStream(docUri)?.use { out ->
-                    cached.inputStream().use { input -> input.copyTo(out) }
-                } ?: error("Stream Drive gagal dibuka")
-                docUri.toString()
-            }
-            if (uploaded.isSuccess) {
-                storage = TeamFileStorage.DRIVE
-                driveUriText = uploaded.getOrThrow()
-            } else {
-                driveNote = " Upload Drive gagal (${uploaded.exceptionOrNull()?.message}); " +
-                    "file disimpan lokal dulu."
-            }
-        }
 
         val version = TeamFileVersion(
             version = nextVersion,
             sha256 = hash,
             sizeBytes = size,
-            storage = storage,
+            storage = TeamFileStorage.LOCAL,
             localPath = cached.absolutePath,
-            driveUri = driveUriText,
             uploadedBy = actorLabel
         )
         mutate {
             TeamLogic.addFileVersion(
-                it, existing?.id, groupId, name, mime, version, actorLabel
+                it, existing?.id, groupId, name, mime, version, actorLabel,
+                sourceMessageKey = sourceMessageKey,
+                sourceLabel = sourceLabel,
+                sourceConfidence = if (autoExtracted) 95 else 0,
+                autoExtracted = autoExtracted
             )
         }
-        if (storage == TeamFileStorage.DRIVE) writeDriveManifest()
-        return if (storage == TeamFileStorage.DRIVE) {
-            "File \"$name\" versi $nextVersion tersimpan sekali di Satu Meja (Google Drive bersama tim)."
-        } else {
-            "File \"$name\" versi $nextVersion tersimpan lokal.$driveNote"
+        val saved = state.files.firstOrNull {
+            it.groupId == groupId && it.name.equals(name, ignoreCase = true) &&
+                it.active?.sha256 == hash
+        } ?: existing
+        // Local receipt: registered, single active version, hash verified.
+        if (saved != null) {
+            val active = saved.active
+            if (active != null) {
+                mutate {
+                    TeamLogic.recordReceipt(
+                        it,
+                        FileReceipt(
+                            fileId = saved.id,
+                            fileName = saved.name,
+                            version = active.version,
+                            sha256 = active.sha256,
+                            sizeBytes = active.sizeBytes,
+                            senderLabel = actorLabel,
+                            recipientAccountId = actorAccountId,
+                            recipientLabel = actorLabel,
+                            openable = true,
+                            detail = "Terdaftar di file bersama lokal Satu Meja"
+                        )
+                    )
+                }
+            }
         }
-    }
-
-    private fun versionedDriveName(name: String, version: Int, treeUri: Uri): String {
-        val existingNames = runCatching {
-            listDriveChildren(treeUri).map { it.name }.toSet()
-        }.getOrDefault(emptySet())
-        if (version == 1 && name !in existingNames) return name
-        val base = name.substringBeforeLast('.', name)
-        val ext = name.substringAfterLast('.', "")
-        val candidate = if (ext.isBlank()) "$base (v$version)" else "$base (v$version).$ext"
-        return if (candidate in existingNames) {
-            if (ext.isBlank()) "$base (v$version-${System.currentTimeMillis()})"
-            else "$base (v$version-${System.currentTimeMillis()}).$ext"
-        } else candidate
+        val savedVersion = saved?.activeVersion ?: nextVersion
+        return "File \"$name\" versi $savedVersion tersimpan di file bersama lokal Satu Meja." to
+            saved?.id
     }
 
     /**
-     * Verify + open the active version, record the receipt for the recipient.
-     * Blocking IO (hash); call off the main thread. Returns a user message.
+     * Verify + open the active local version, record the receipt for the
+     * recipient. Legacy Drive-only metadata is inactive: it is reported
+     * honestly, never claimed as stored locally. Blocking IO (hash).
      */
     fun openSharedFile(
         file: TeamFile,
@@ -662,8 +483,6 @@ class TeamWorkspaceStore(private val context: Context) {
                 "Ekstensi berbahaya ditolak")
             return "File ditolak dibuka: ekstensi berbahaya."
         }
-
-        // Prefer the verified local cache; fall back to the Drive document.
         var openUri: Uri? = null
         var detail = ""
         val cached = active.localPath.takeIf { it.isNotBlank() }?.let { File(it) }
@@ -675,43 +494,22 @@ class TeamWorkspaceStore(private val context: Context) {
                 openUri = FileProvider.getUriForFile(
                     context, "${context.packageName}.fileprovider", cached
                 )
-                detail = "Dibuka dari cache lokal terverifikasi hash"
+                detail = "Dibuka dari file bersama lokal terverifikasi hash"
             } else {
-                detail = "Cache lokal hash tidak cocok"
+                detail = "File lokal hash tidak cocok dengan versi aktif"
             }
+        } else if (active.storage == TeamFileStorage.DRIVE ||
+            active.driveUri.isNotBlank()
+        ) {
+            detail = "Sumber lama Drive tidak aktif dan tidak ada salinan lokal; " +
+                "lampirkan ulang file ini di chat agar terdaftar lokal"
+        } else {
+            detail = "Salinan lokal file bersama tidak ditemukan"
         }
-        if (openUri == null && active.driveUri.isNotBlank()) {
-            val driveUri = runCatching { Uri.parse(active.driveUri) }.getOrNull()
-            if (driveUri != null) {
-                // Verify by hashing the Drive stream, then refresh the cache.
-                filesDir.mkdirs()
-                val temp = File(filesDir, "download-${System.currentTimeMillis()}.tmp")
-                val verified = runCatching {
-                    context.contentResolver.openInputStream(driveUri)?.use { input ->
-                        hashAndCopy(input, temp)
-                    }
-                }.getOrNull()
-                if (verified != null && verified.first == active.sha256) {
-                    val target = File(filesDir, active.sha256)
-                    if (target.exists()) temp.delete() else temp.renameTo(target)
-                    openUri = driveUri
-                    detail = "Dibuka dari Satu Meja (Drive), hash cocok, cache diperbarui"
-                } else {
-                    temp.delete()
-                    detail = if (verified == null) {
-                        "File di Drive hilang atau izin dicabut"
-                    } else {
-                        "Isi file di Drive berubah: hash tidak cocok dengan versi terkunci"
-                    }
-                }
-            }
-        }
-
         if (openUri == null) {
             recordReceipt(file, active, recipientAccountId, recipientLabel, false, detail)
             return "File \"${file.name}\" v${active.version} tidak bisa dibuka. $detail"
         }
-
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(openUri, file.mimeType)
             addFlags(
@@ -725,7 +523,6 @@ class TeamWorkspaceStore(private val context: Context) {
             file, active, recipientAccountId, recipientLabel, launched,
             if (launched) detail else "Tidak ada aplikasi pembuka untuk tipe file ini"
         )
-        if (state.driveFolderUri.isNotBlank()) writeDriveManifest()
         return if (launched) {
             "Membuka \"${file.name}\" v${active.version}. Receipt tercatat untuk $recipientLabel."
         } else {
@@ -787,9 +584,6 @@ class TeamWorkspaceStore(private val context: Context) {
                     success = success, evidenceLink = evidenceLink
                 )
             )
-        }
-        if (state.driveFolderUri.isNotBlank()) {
-            Thread { writeDriveManifest() }.start()
         }
     }
 
@@ -933,7 +727,6 @@ class TeamWorkspaceStore(private val context: Context) {
     }
 
     companion object {
-        const val MANIFEST_NAME = "warkop-team-manifest.json"
         private const val CHANNEL_TEAM = "team_workspace"
     }
 }

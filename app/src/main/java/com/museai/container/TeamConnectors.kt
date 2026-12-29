@@ -9,7 +9,9 @@ import java.util.UUID
  *
  * Every team member sees the same registry: which connectors exist, who owns
  * them, their permission, status, and last receipt. Built-in connectors run
- * through Android intents/SAF with no stored credentials. Third-party entries
+ * through Android intents with no stored credentials. Satu Meja files are
+ * app-local; the Google Drive connector was removed in 1.9.1 and never
+ * appears in this registry. Third-party entries
  * are an honest catalog: "perlu hubungkan" / "hanya buka aplikasi/web" until
  * the provider's own OAuth/API flow is completed by the owner. A catalog card
  * is never claimed as a live API connection, and unknown connectors can
@@ -78,13 +80,16 @@ object ConnectorCatalog {
     /** Built-ins that truly run via Android intents/SAF, no credentials. */
     fun builtins(): List<TeamConnector> = listOf(
         TeamConnector(
-            id = "satu-meja-drive", name = "Satu Meja", provider = "Google Drive",
+            id = "satu-meja-lokal", name = "Satu Meja", provider = "Penyimpanan lokal aplikasi",
             kind = ConnectorKind.BUILTIN, category = "File",
-            capabilities = listOf("Folder bersama", "Versi terkunci", "Receipt", "Manifest tim"),
+            capabilities = listOf(
+                "Papan otomatis per grup", "File bersama lokal",
+                "Versi aktif tunggal", "Receipt lokal"
+            ),
             dataCategories = listOf(TeamDataCategory.FILES, TeamDataCategory.TASKS),
-            status = ConnectorStatus.NEEDS_CONNECT,
-            connectMethod = "Pilih folder Drive lewat pemilih folder Android (SAF)",
-            limitations = "Tanpa password Google; izin folder persisten dari Android"
+            status = ConnectorStatus.CONNECTED,
+            connectMethod = "Otomatis dari chat Ruang Ngopi grup aktif",
+            limitations = "Hanya di perangkat ini, lintas akun dalam aplikasi"
         ),
         TeamConnector(
             id = "file-perangkat", name = "File Perangkat", provider = "Android SAF",
@@ -181,8 +186,6 @@ object ConnectorCatalog {
             listOf("Dokumen bersama"), "https://docs.google.com"),
         thirdParty("google-sheets", "Google Sheets", "Google", "Dokumen",
             listOf("Spreadsheet"), "https://sheets.google.com"),
-        thirdParty("google-drive-api", "Google Drive API", "Google", "File",
-            listOf("File Drive via API"), "https://drive.google.com"),
         thirdParty("github", "GitHub", "GitHub", "Pengembangan",
             listOf("Repo", "Issue", "Pull request"), "https://github.com"),
         thirdParty("canva", "Canva", "Canva", "Desain",
@@ -228,12 +231,29 @@ object ConnectorLogic {
 
     fun connectorSurface(connectorId: String): String = "connector:$connectorId"
 
+    /** Google Drive connectors were removed in 1.9.1; never show them. */
+    fun isRemovedDriveConnectorId(connectorId: String): Boolean =
+        connectorId.equals("satu-meja-drive", ignoreCase = true) ||
+            connectorId.equals("google-drive-api", ignoreCase = true) ||
+            connectorId.equals("google-drive", ignoreCase = true)
+
+    fun isRemovedDriveConnector(connector: TeamConnector): Boolean =
+        isRemovedDriveConnectorId(connector.id) ||
+            connector.provider.equals("Google Drive", ignoreCase = true) ||
+            connector.name.equals("Google Drive API", ignoreCase = true) ||
+            connector.officialUrl.contains("drive.google.com", ignoreCase = true)
+
     /** Registry with catalog defaults; saved entries win over seed. */
     fun registry(state: TeamWorkspaceState): List<TeamConnector> {
-        val saved = state.connectors.associateBy { it.id }
-        val seeded = ConnectorCatalog.seed().map { saved[it.id] ?: it }
+        val saved = state.connectors
+            .filterNot { isRemovedDriveConnector(it) }
+            .associateBy { it.id }
+        val seeded = ConnectorCatalog.seed()
+            .filterNot { isRemovedDriveConnector(it) }
+            .map { saved[it.id] ?: it }
         val imported = state.connectors.filter { connector ->
-            ConnectorCatalog.seed().none { it.id == connector.id }
+            !isRemovedDriveConnector(connector) &&
+                ConnectorCatalog.seed().none { it.id == connector.id }
         }
         return seeded + imported
     }
@@ -244,6 +264,7 @@ object ConnectorLogic {
         actor: String,
         now: Long = System.currentTimeMillis()
     ): TeamWorkspaceState {
+        if (isRemovedDriveConnector(connector)) return state
         val previous = registry(state).firstOrNull { it.id == connector.id }
         val saved = connector.copy(updatedAtEpochMs = now)
         var next = state.copy(
@@ -349,6 +370,11 @@ object ConnectorLogic {
             require(forbidden.none { o.has(it) }) {
                 "Manifest tidak boleh berisi kredensial: $name"
             }
+            require(
+                !isRemovedDriveConnectorId(id) &&
+                    !name.contains("Google Drive", ignoreCase = true) &&
+                    !url.contains("drive.google.com", ignoreCase = true)
+            ) { "Konektor Google Drive sudah dihapus dari Warkop Muse: $name" }
             TeamConnector(
                 id = id,
                 name = name,
@@ -382,7 +408,7 @@ object ConnectorLogic {
         root.put("format", "warkop-rak-konektor")
         root.put("version", 1)
         root.put("connectors", JSONArray().apply {
-            connectors.forEach { c ->
+            connectors.filterNot { isRemovedDriveConnector(it) }.forEach { c ->
                 put(JSONObject().apply {
                     put("id", c.id); put("name", c.name)
                     put("provider", c.provider); put("category", c.category)
