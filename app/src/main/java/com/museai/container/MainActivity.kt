@@ -68,6 +68,7 @@ import com.museai.container.ui.AddAccountSheet
 import com.museai.container.ui.CardSoundEffects
 import com.museai.container.ui.DailyActivityPoint
 import com.museai.container.ui.GroupRoomPage
+import com.museai.container.ui.TeamWorkspacePage
 import com.museai.container.ui.HomeTab
 import com.museai.container.ui.HomeTelemetry
 import com.museai.container.ui.MuseAccount
@@ -109,6 +110,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var telemetryCollector: TelemetryCollector
     private lateinit var backgroundWebViewHost: FrameLayout
     private lateinit var groupRoom: GroupRoom
+    private lateinit var teamStore: TeamWorkspaceStore
     private val webViewManager = MuseWebViewManager()
 
     private var pendingFileCallback: ValueCallback<Array<Uri>>? = null
@@ -292,6 +294,7 @@ class MainActivity : ComponentActivity() {
             pendingWebPermissionRequest = null
         }
         voiceCallManager = VoiceCallManager(this)
+        teamStore = TeamWorkspaceStore(this)
         groupRoom = GroupRoom(
             scope = lifecycleScope,
             spaceClient = LocalSpaceStore(this),
@@ -301,6 +304,12 @@ class MainActivity : ComponentActivity() {
             },
             onAccountIdle = { accountId -> scheduleAccountSleep(accountId) },
             onAgentReply = { member, replyText ->
+                // Muse writes its own role-card journal on the board.
+                runCatching {
+                    teamStore.applyAgentBoardUpdate(
+                        member.account.id, member.account.label, replyText
+                    )
+                }
                 if (member.account.id in groupRoom.callMemberIds) {
                     voiceCallManager.speak(member.account.id, replyText)
                 }
@@ -317,7 +326,14 @@ class MainActivity : ComponentActivity() {
                 }
             },
             onCallEnded = { voiceCallManager.stop() },
-            onGroupSelected = { members -> wakeGroupMembers(members) }
+            onGroupSelected = { members -> wakeGroupMembers(members) },
+            boardSummaryProvider = { accountId, groupId ->
+                teamStore.boardSummaryFor(
+                    groupId, accountId,
+                    accounts.associate { it.id to it.label }
+                )
+            },
+            onUserChatMessage = { text -> teamStore.flagChatConflicts(text) }
         )
         // Startup must never wait for network, WebView, or an online account.
         // Local data is loaded defensively: damaged/legacy preferences fall
@@ -448,7 +464,36 @@ class MainActivity : ComponentActivity() {
                                 onWakeGroup = {
                                     refreshGroupRoom()
                                     groupRoom.wakeActiveGroup()
+                                },
+                                onOpenTeamWorkspace = {
+                                    selectedHomeTab = HomeTab.TEAM
+                                },
+                                onCreateTeamTask = { text ->
+                                    teamStore.createTaskFromMessage(
+                                        text, groupRoom.config.groupId, "Anda"
+                                    )
+                                    selectedHomeTab = HomeTab.TEAM
+                                },
+                                onCreateTeamDecision = { text ->
+                                    teamStore.createDecisionFromMessage(
+                                        text, groupRoom.config.groupId, "Anda"
+                                    )
+                                    selectedHomeTab = HomeTab.TEAM
+                                },
+                                onCreateTeamBlocker = { text ->
+                                    teamStore.createBlockerFromMessage(
+                                        text, groupRoom.config.groupId, "Anda"
+                                    )
+                                    selectedHomeTab = HomeTab.TEAM
                                 }
+                            )
+                        },
+                        teamContent = {
+                            TeamWorkspacePage(
+                                store = teamStore,
+                                accounts = accounts,
+                                groups = groupRoom.groups,
+                                activeGroupId = groupRoom.config.groupId
                             )
                         },
                         selectedHomeTab = selectedHomeTab,

@@ -135,6 +135,7 @@ private fun cardGradientColors(accentId: String): Pair<Color, Color> = when (Acc
 fun AccountSwitcherScreen(
     accounts: List<MuseAccount>,
     groupRoomContent: @Composable () -> Unit,
+    teamContent: @Composable () -> Unit = {},
     roomDisplayName: String = "Ruang Ngopi",
     selectedHomeTab: HomeTab,
     selectedFilter: AccountFilter,
@@ -270,6 +271,8 @@ fun AccountSwitcherScreen(
                     )
 
                     HomeTab.GROUP_ROOM -> groupRoomContent()
+
+                    HomeTab.TEAM -> teamContent()
 
                     HomeTab.SETTINGS -> SettingsPage(
                         installedVersion = installedVersion,
@@ -2012,7 +2015,7 @@ private fun EditorialBottomNavBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 6.dp),
+                .padding(horizontal = 6.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -2035,7 +2038,7 @@ private fun EditorialBottomNavBar(
                 shape = CircleShape,
                 color = MuseColors.Accent,
                 modifier = Modifier
-                    .width(56.dp)
+                    .width(48.dp)
                     .height(40.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -2053,6 +2056,12 @@ private fun EditorialBottomNavBar(
                 label = roomDisplayName.take(12),
                 selected = selectedTab == HomeTab.GROUP_ROOM,
                 onClick = { onTabSelected(HomeTab.GROUP_ROOM) }
+            )
+            BottomNavIconItem(
+                icon = Icons.Rounded.Groups,
+                label = "Tim",
+                selected = selectedTab == HomeTab.TEAM,
+                onClick = { onTabSelected(HomeTab.TEAM) }
             )
             BottomNavIconItem(
                 icon = Icons.Rounded.Settings,
@@ -2076,7 +2085,7 @@ private fun BottomNavIconItem(
     val tint = if (selected) MuseColors.NavIconActive else MuseColors.NavIconInactive
     Box(
         modifier = Modifier
-            .width(54.dp)
+            .width(48.dp)
             .height(48.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(if (selected) Color.White.copy(alpha = 0.12f) else Color.Transparent)

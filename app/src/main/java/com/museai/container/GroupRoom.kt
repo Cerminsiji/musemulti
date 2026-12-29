@@ -67,7 +67,11 @@ internal class GroupRoom(
     private val onAccountIdle: (String) -> Unit = {},
     private val onAgentReply: (RoomMember, String) -> Unit = { _, _ -> },
     private val onCallEnded: () -> Unit = {},
-    private val onGroupSelected: (List<RoomMember>) -> Unit = {}
+    private val onGroupSelected: (List<RoomMember>) -> Unit = {},
+    /** Satu Meja board summary per account (source of truth in prompts). */
+    private val boardSummaryProvider: (String, String) -> String = { _, _ -> "" },
+    /** Flag chat that contradicts the Satu Meja board. */
+    private val onUserChatMessage: (String) -> Unit = {}
 ) {
     var config by mutableStateOf(
         runCatching { spaceClient.loadConfig() }.getOrDefault(SpaceConfig())
@@ -937,6 +941,8 @@ internal class GroupRoom(
             return "Tag minimal satu anggota grup (@nama) atau tulis @semua untuk semua anggota grup aktif."
         }
         val dispatchTargets = explicitRecipients
+        // Chat is discussion; the Satu Meja board is the truth. Flag conflicts.
+        runCatching { onUserChatMessage(rawInput) }
 
         val replyTarget = replyingTo
         val mentionHandles = explicitRecipients.map { it.mention }
@@ -1273,7 +1279,16 @@ internal class GroupRoom(
                                             } else {
                                                 GROUP_REPLY_STABLE_MS
                                             },
-                                            groupInstruction = activeConfig.instructionTemplate,
+                                            groupInstruction = listOf(
+                                                activeConfig.instructionTemplate,
+                                                runCatching {
+                                                    boardSummaryProvider(
+                                                        member.account.id,
+                                                        activeConfig.groupId
+                                                    )
+                                                }.getOrDefault("")
+                                            ).filter { it.isNotBlank() }
+                                                .joinToString("\n\n"),
                                             historySinceEpochMs = activeConfig
                                                 .memberJoinedAtEpochMs[member.account.id] ?: 0L,
                                             onProgress = { status ->

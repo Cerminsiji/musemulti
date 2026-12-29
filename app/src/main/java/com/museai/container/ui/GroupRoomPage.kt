@@ -203,6 +203,10 @@ internal fun GroupRoomPage(
     onWakeAccount: (MuseAccount) -> Unit,
     /** Wake every member of the active group (staged by the caller). */
     onWakeGroup: () -> Unit = {},
+    onOpenTeamWorkspace: () -> Unit = {},
+    onCreateTeamTask: (String) -> Unit = {},
+    onCreateTeamDecision: (String) -> Unit = {},
+    onCreateTeamBlocker: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -1012,7 +1016,31 @@ internal fun GroupRoomPage(
                     )
                 }
             }
+            Surface(
+                onClick = onOpenTeamWorkspace,
+                shape = CircleShape,
+                color = MuseColors.AccentSoft,
+                border = BorderStroke(1.dp, MuseColors.Accent)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .height(RuangNgopiUiMetrics.TASK_BUTTON_HEIGHT_DP.dp)
+                        .padding(horizontal = 11.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "Satu Meja (Tim)",
+                        color = MuseColors.AccentText,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        maxLines = 1
+                    )
+                }
+            }
         }
+
 
         } // akhir header ringkas saat keyboard terbuka
 
@@ -1221,7 +1249,10 @@ internal fun GroupRoomPage(
                                     ClipData.newPlainText("Pesan ${room.config.safeRoomDisplayName}", targetMsg.text)
                                 )
                                 Toast.makeText(context, "Pesan disalin", Toast.LENGTH_SHORT).show()
-                            }
+                            },
+                            onCreateTeamTask = { onCreateTeamTask(it.text) },
+                            onCreateTeamDecision = { onCreateTeamDecision(it.text) },
+                            onCreateTeamBlocker = { onCreateTeamBlocker(it.text) }
                         )
                     }
                 }
@@ -2551,7 +2582,10 @@ private fun SwipeableReplyMessageItem(
     onSwipeTagOnly: (SpaceMessage) -> Unit,
     onDeleteMessage: (SpaceMessage) -> Unit,
     onResendMessage: (SpaceMessage) -> Unit,
-    onCopyMessage: (SpaceMessage) -> Unit
+    onCopyMessage: (SpaceMessage) -> Unit,
+    onCreateTeamTask: (SpaceMessage) -> Unit = {},
+    onCreateTeamDecision: (SpaceMessage) -> Unit = {},
+    onCreateTeamBlocker: (SpaceMessage) -> Unit = {}
 ) {
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
@@ -2655,7 +2689,10 @@ private fun SwipeableReplyMessageItem(
                 onReplyClick = { onSwipeReply(message) },
                 onDeleteClick = { onDeleteMessage(message) },
                 onResendClick = if (message.role != "agent") ({ onResendMessage(message) }) else null,
-                onCopyClick = { onCopyMessage(message) }
+                onCopyClick = { onCopyMessage(message) },
+                onCreateTeamTask = { onCreateTeamTask(message) },
+                onCreateTeamDecision = { onCreateTeamDecision(message) },
+                onCreateTeamBlocker = { onCreateTeamBlocker(message) }
             )
         }
     }
@@ -2668,7 +2705,10 @@ private fun SpaceMessageBubble(
     onReplyClick: () -> Unit,
     onDeleteClick: () -> Unit,
     onResendClick: (() -> Unit)? = null,
-    onCopyClick: () -> Unit = {}
+    onCopyClick: () -> Unit = {},
+    onCreateTeamTask: () -> Unit = {},
+    onCreateTeamDecision: () -> Unit = {},
+    onCreateTeamBlocker: () -> Unit = {}
 ) {
     var menuExpanded by remember(message.id) { mutableStateOf(false) }
     val isUser = message.role != "agent"
@@ -2754,6 +2794,18 @@ private fun SpaceMessageBubble(
                                 onDelete = {
                                     menuExpanded = false
                                     onDeleteClick()
+                                },
+                                onCreateTeamTask = {
+                                    menuExpanded = false
+                                    onCreateTeamTask()
+                                },
+                                onCreateTeamDecision = {
+                                    menuExpanded = false
+                                    onCreateTeamDecision()
+                                },
+                                onCreateTeamBlocker = {
+                                    menuExpanded = false
+                                    onCreateTeamBlocker()
                                 }
                             )
                         }
@@ -2860,6 +2912,18 @@ private fun SpaceMessageBubble(
                                 onDelete = {
                                     menuExpanded = false
                                     onDeleteClick()
+                                },
+                                onCreateTeamTask = {
+                                    menuExpanded = false
+                                    onCreateTeamTask()
+                                },
+                                onCreateTeamDecision = {
+                                    menuExpanded = false
+                                    onCreateTeamDecision()
+                                },
+                                onCreateTeamBlocker = {
+                                    menuExpanded = false
+                                    onCreateTeamBlocker()
                                 }
                             )
                         }
@@ -2887,7 +2951,10 @@ private fun MessageActionDropdown(
     onReply: () -> Unit,
     onResend: (() -> Unit)? = null,
     onCopy: () -> Unit = {},
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onCreateTeamTask: () -> Unit = {},
+    onCreateTeamDecision: () -> Unit = {},
+    onCreateTeamBlocker: () -> Unit = {}
 ) {
     DropdownMenu(
         expanded = expanded,
@@ -2931,6 +2998,18 @@ private fun MessageActionDropdown(
                 )
             },
             onClick = onCopy
+        )
+        DropdownMenuItem(
+            text = { Text("Jadikan tugas Satu Meja", color = MuseColors.TextPrimary) },
+            onClick = onCreateTeamTask
+        )
+        DropdownMenuItem(
+            text = { Text("Jadikan keputusan", color = MuseColors.TextPrimary) },
+            onClick = onCreateTeamDecision
+        )
+        DropdownMenuItem(
+            text = { Text("Tandai blocker", color = MuseColors.TextPrimary) },
+            onClick = onCreateTeamBlocker
         )
         DropdownMenuItem(
             text = { Text("Hapus", color = MuseColors.StatusDanger) },

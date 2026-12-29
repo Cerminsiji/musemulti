@@ -1,0 +1,1813 @@
+package com.museai.container.ui
+
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.museai.container.ConnectorLogic
+import com.museai.container.ConnectorSharePermission
+import com.museai.container.ConnectorStatus
+import com.museai.container.DriveFolderStatus
+import com.museai.container.RoutineApproval
+import com.museai.container.SharePermission
+import com.museai.container.TEAM_ALL_MEMBERS
+import com.museai.container.TEAM_OWNER_ID
+import com.museai.container.TEAM_OWNER_LABEL
+import com.museai.container.TeamConnector
+import com.museai.container.TeamDataCategory
+import com.museai.container.TeamDecision
+import com.museai.container.TeamDecisionStatus
+import com.museai.container.TeamFile
+import com.museai.container.TeamLogic
+import com.museai.container.TeamTask
+import com.museai.container.TeamRoleCard
+import com.museai.container.TeamTaskStatus
+import com.museai.container.TeamWorkspaceStore
+import com.museai.container.WarkopGroup
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private enum class TeamTab(val label: String) {
+    TASKS("Tugas"), FILES("File"), CONNECTORS("Rak Konektor"),
+    DECISIONS("Keputusan"), PERMISSIONS("Izin"), NOTIFICATIONS("Notifikasi")
+}
+
+private fun fmtDate(epochMs: Long): String =
+    if (epochMs <= 0L) "-" else SimpleDateFormat("d MMM yyyy HH:mm", Locale.getDefault())
+        .format(Date(epochMs))
+
+private fun fmtSize(bytes: Long): String = when {
+    bytes < 1024 -> "$bytes B"
+    bytes < 1024 * 1024 -> "${bytes / 1024} KB"
+    else -> String.format(Locale.US, "%.1f MB", bytes / 1024.0 / 1024.0)
+}
+
+@Composable
+fun TeamWorkspacePage(
+    store: TeamWorkspaceStore,
+    accounts: List<MuseAccount>,
+    groups: List<WarkopGroup>,
+    activeGroupId: String,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val state = store.state
+    var tab by remember { mutableStateOf(TeamTab.TASKS) }
+    var actingAccountId by remember { mutableStateOf(TEAM_OWNER_ID) }
+    val actingLabel = if (actingAccountId == TEAM_OWNER_ID) TEAM_OWNER_LABEL
+    else accounts.firstOrNull { it.id == actingAccountId }?.label ?: actingAccountId
+    val accountLabels = remember(accounts) { accounts.associate { it.id to it.label } }
+    val unread = state.notifications.count { !it.read }
+
+    fun toast(message: String) {
+        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+        store.setStatus(message)
+    }
+
+    val drivePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                val message = withContext(Dispatchers.IO) { store.setDriveFolder(uri) }
+                toast(message)
+            }
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MuseColors.CanvasBg)
+            .statusBarsPadding()
+            .padding(horizontal = 14.dp)
+    ) {
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Satu Meja",
+            style = MaterialTheme.typography.titleLarge.copy(
+                fontSize = 21.sp, fontWeight = FontWeight.Bold
+            ),
+            color = MuseColors.TextPrimary
+        )
+        Text(
+            "Satu meja kerja bersama. Semua Muse melihat papan yang sama: " +
+                "tugas, pemilik, status, file, keputusan terakhir, bukti selesai. " +
+                "Chat untuk diskusi, kebenaran kerja ada di papan ini.",
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+            color = MuseColors.TextSecondary
+        )
+        Spacer(Modifier.height(8.dp))
+
+        // Satu Meja connector card (Google Drive bersama tim)
+        val driveStatus = remember(state.driveFolderUri, state) { store.driveStatus() }
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MuseColors.SurfaceWhite,
+            border = BorderStroke(1.dp, MuseColors.BorderSubtle),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Satu Meja",
+                            fontWeight = FontWeight.Bold, fontSize = 15.sp,
+                            color = MuseColors.TextPrimary
+                        )
+                        Text(
+                            "Google Drive bersama tim" +
+                                if (state.driveFolderName.isNotBlank())
+                                    " • folder: ${state.driveFolderName}" else "",
+                            fontSize = 11.sp, color = MuseColors.TextSecondary
+                        )
+                        Text(
+                            driveStatus.label,
+                            fontSize = 11.sp,
+                            color = if (driveStatus == DriveFolderStatus.READY)
+                                MuseColors.StatusLiveText else MuseColors.StatusDangerText,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SmallButton(
+                        if (state.driveFolderUri.isBlank()) "Pilih folder Drive"
+                        else "Ganti folder"
+                    ) { drivePicker.launch(null) }
+                    if (state.driveFolderUri.isNotBlank()) {
+                        SmallButton("Sinkronkan") {
+                            scope.launch {
+                                val message = withContext(Dispatchers.IO) {
+                                    store.syncDrive()
+                                }
+                                toast(message)
+                            }
+                        }
+                    }
+                }
+                Text(
+                    "Semua Muse duduk di satu meja warkop: tugas, file, dan keputusan " +
+                        "di tengah meja, terlihat bersama. Tidak ada versi tersembunyi " +
+                        "di laci masing-masing. Tanpa password Google.",
+                    fontSize = 10.sp, color = MuseColors.TextMuted
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+
+        // Acting-as selector: each Muse edits its own stage.
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Bertindak sebagai:", fontSize = 11.sp, color = MuseColors.TextSecondary)
+            Chip(TEAM_OWNER_LABEL, actingAccountId == TEAM_OWNER_ID) {
+                actingAccountId = TEAM_OWNER_ID
+            }
+            accounts.forEach { account ->
+                Chip(account.label, actingAccountId == account.id) {
+                    actingAccountId = account.id
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            TeamTab.entries.forEach { item ->
+                val label = if (item == TeamTab.NOTIFICATIONS && unread > 0)
+                    "${item.label} ($unread)" else item.label
+                Chip(label, tab == item) { tab = item }
+            }
+        }
+        store.statusMessage?.let { message ->
+            Spacer(Modifier.height(6.dp))
+            Text(message, fontSize = 11.sp, color = MuseColors.AccentText)
+        }
+        Spacer(Modifier.height(8.dp))
+
+        Box(Modifier.weight(1f)) {
+            when (tab) {
+                TeamTab.TASKS -> TasksTab(
+                    store, accounts, accountLabels, activeGroupId,
+                    actingAccountId, actingLabel, ::toast
+                )
+                TeamTab.FILES -> FilesTab(
+                    store, activeGroupId, actingAccountId, actingLabel, ::toast
+                )
+                TeamTab.CONNECTORS -> ConnectorsTab(
+                    store, accounts, actingAccountId, actingLabel, ::toast
+                )
+                TeamTab.DECISIONS -> DecisionsTab(
+                    store, activeGroupId, actingLabel, ::toast
+                )
+                TeamTab.PERMISSIONS -> PermissionsTab(
+                    store, accounts, actingLabel, ::toast
+                )
+                TeamTab.NOTIFICATIONS -> NotificationsTab(store)
+            }
+        }
+        Spacer(Modifier.height(70.dp))
+    }
+}
+
+@Composable
+private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = if (selected) MuseColors.Accent else MuseColors.SurfaceSoft,
+        border = BorderStroke(
+            1.dp, if (selected) MuseColors.Accent else MuseColors.BorderSubtle
+        )
+    ) {
+        Box(
+            Modifier.height(34.dp).padding(horizontal = 11.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                label, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                color = if (selected) Color.White else MuseColors.TextPrimary,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun SmallButton(label: String, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = MuseColors.AccentSoft,
+        border = BorderStroke(1.dp, MuseColors.AccentBorder)
+    ) {
+        Box(
+            Modifier.height(34.dp).padding(horizontal = 11.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                label, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                color = MuseColors.AccentText, maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun Card(content: @Composable () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MuseColors.SurfaceWhite,
+        border = BorderStroke(1.dp, MuseColors.BorderSubtle),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) { content() }
+    }
+}
+
+@Composable
+private fun StatusPill(text: String, danger: Boolean = false, ok: Boolean = false) {
+    Surface(
+        shape = CircleShape,
+        color = when {
+            danger -> MuseColors.StatusDangerBg
+            ok -> MuseColors.StatusLiveBg
+            else -> MuseColors.StatusInfoBg
+        }
+    ) {
+        Text(
+            text, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+            color = when {
+                danger -> MuseColors.StatusDangerText
+                ok -> MuseColors.StatusLiveText
+                else -> MuseColors.StatusInfoText
+            },
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            maxLines = 1
+        )
+    }
+}
+
+
+@Composable
+private fun RoleCardsSection(
+    store: TeamWorkspaceStore,
+    accounts: List<MuseAccount>,
+    actingAccountId: String,
+    actingLabel: String,
+    toast: (String) -> Unit
+) {
+    val state = store.state
+    var editingAccountId by remember { mutableStateOf<String?>(null) }
+    var journalAccountId by remember { mutableStateOf<String?>(null) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            "Kartu peran tim",
+            fontWeight = FontWeight.Bold, fontSize = 15.sp,
+            color = MuseColors.TextPrimary
+        )
+        Text(
+            "Tiap Muse menulis nama, peran, tugas, dan updatenya sendiri di " +
+                "papan. Contoh: Muse 1 — Editor dan Pembuat Narasi.",
+            fontSize = 11.sp, color = MuseColors.TextSecondary
+        )
+        accounts.forEach { account ->
+            val card = state.roleCards.firstOrNull { it.accountId == account.id }
+            val myTasks = state.tasks.filter {
+                it.ownerAccountId == account.id || it.handoffToAccountId == account.id
+            }
+            val activeTasks = myTasks.filter { it.status != TeamTaskStatus.DONE }
+            val blockers = myTasks.filter { it.status == TeamTaskStatus.BLOCKER }
+            val evidenceFiles = myTasks.mapNotNull { task ->
+                state.files.firstOrNull { it.id == task.evidenceFileId }
+            }.distinctBy { it.id }
+            Card {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            account.label, fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp, color = MuseColors.TextPrimary
+                        )
+                        Text(
+                            card?.role?.ifBlank { "Peran belum diisi" }
+                                ?: "Peran belum diisi",
+                            fontSize = 12.sp, color = MuseColors.AccentText
+                        )
+                    }
+                    StatusPill(
+                        card?.statusText?.ifBlank { "Belum update" }
+                            ?: "Belum update",
+                        danger = blockers.isNotEmpty()
+                    )
+                }
+                if (activeTasks.isNotEmpty()) {
+                    activeTasks.take(4).forEach { task ->
+                        Text(
+                            "• [${task.status.label}] ${task.title}" +
+                                " • tenggat ${fmtDate(task.dueAtEpochMs)}",
+                            fontSize = 11.sp, color = MuseColors.TextPrimary
+                        )
+                    }
+                } else {
+                    Text("Tidak ada tugas aktif.", fontSize = 11.sp,
+                        color = MuseColors.TextMuted)
+                }
+                if (evidenceFiles.isNotEmpty()) {
+                    Text(
+                        "File/bukti: " + evidenceFiles.joinToString {
+                            "${it.name} v${it.activeVersion}"
+                        },
+                        fontSize = 11.sp, color = MuseColors.StatusLiveText
+                    )
+                }
+                if (blockers.isNotEmpty()) {
+                    Text(
+                        "Blocker: " + blockers.joinToString { it.title },
+                        fontSize = 11.sp, color = MuseColors.StatusDangerText
+                    )
+                }
+                if (!card?.lastUpdate.isNullOrBlank()) {
+                    Text(
+                        "Update terakhir (${fmtDate(card!!.updatedAtEpochMs)}): " +
+                            card.lastUpdate,
+                        fontSize = 11.sp, color = MuseColors.TextSecondary
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SmallButton("Edit kartu peran") {
+                        editingAccountId = account.id
+                    }
+                    SmallButton("Tulis update jurnal") {
+                        journalAccountId = account.id
+                    }
+                }
+                card?.journal?.takeLast(5)?.reversed()?.forEach { entry ->
+                    Text(
+                        "${fmtDate(entry.atEpochMs)} • ${entry.actor}: ${entry.detail}",
+                        fontSize = 10.sp, color = MuseColors.TextMuted
+                    )
+                }
+            }
+        }
+    }
+
+    editingAccountId?.let { accountId ->
+        val account = accounts.firstOrNull { it.id == accountId }
+        val card = state.roleCards.firstOrNull { it.accountId == accountId }
+        var role by remember(accountId) { mutableStateOf(card?.role ?: "") }
+        var statusText by remember(accountId) {
+            mutableStateOf(card?.statusText ?: "")
+        }
+        AlertDialog(
+            onDismissRequest = { editingAccountId = null },
+            title = { Text("Kartu peran ${account?.label ?: ""}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(role, { role = it },
+                        label = { Text("Peran (mis. Editor dan Pembuat Narasi)") },
+                        modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(statusText, { statusText = it },
+                        label = { Text("Status sekarang") },
+                        modifier = Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    store.mutate {
+                        TeamLogic.upsertRoleCard(
+                            it,
+                            TeamRoleCard(
+                                accountId = accountId,
+                                name = account?.label ?: accountId,
+                                role = role,
+                                statusText = statusText,
+                                lastUpdate = card?.lastUpdate ?: "",
+                                journal = card?.journal ?: emptyList()
+                            ),
+                            actingLabel
+                        )
+                    }
+                    editingAccountId = null
+                    toast("Kartu peran tersimpan di papan.")
+                }) { Text("Simpan") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingAccountId = null }) { Text("Batal") }
+            }
+        )
+    }
+
+    journalAccountId?.let { accountId ->
+        val account = accounts.firstOrNull { it.id == accountId }
+        val card = state.roleCards.firstOrNull { it.accountId == accountId }
+        var update by remember(accountId) { mutableStateOf("") }
+        var statusText by remember(accountId) {
+            mutableStateOf(card?.statusText ?: "")
+        }
+        AlertDialog(
+            onDismissRequest = { journalAccountId = null },
+            title = { Text("Update jurnal ${account?.label ?: ""}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(statusText, { statusText = it },
+                        label = { Text("Status") },
+                        modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(update, { update = it },
+                        label = { Text("Hasil / file / receipt / blocker / handoff") },
+                        modifier = Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    store.mutate {
+                        TeamLogic.addJournalUpdate(
+                            it, accountId, account?.label ?: accountId,
+                            role = card?.role ?: "",
+                            statusText = statusText,
+                            update = update
+                        )
+                    }
+                    journalAccountId = null
+                    toast("Update jurnal tercatat di papan Satu Meja.")
+                }) { Text("Simpan update") }
+            },
+            dismissButton = {
+                TextButton(onClick = { journalAccountId = null }) { Text("Batal") }
+            }
+        )
+    }
+}
+
+// ---------------- Tugas / workflow ----------------
+
+@Composable
+private fun TasksTab(
+    store: TeamWorkspaceStore,
+    accounts: List<MuseAccount>,
+    accountLabels: Map<String, String>,
+    activeGroupId: String,
+    actingAccountId: String,
+    actingLabel: String,
+    toast: (String) -> Unit
+) {
+    val state = store.state
+    var search by remember { mutableStateOf("") }
+    var statusFilter by remember { mutableStateOf<TeamTaskStatus?>(null) }
+    var editing by remember { mutableStateOf<TeamTask?>(null) }
+    var creating by remember { mutableStateOf(false) }
+    var workflowDialog by remember { mutableStateOf(false) }
+    var handoffTask by remember { mutableStateOf<TeamTask?>(null) }
+    var historyTaskId by remember { mutableStateOf<String?>(null) }
+
+    val tasks = state.tasks.filter { task ->
+        (statusFilter == null || task.status == statusFilter) &&
+            (search.isBlank() || task.title.contains(search, true) ||
+                task.description.contains(search, true))
+    }
+
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            RoleCardsSection(store, accounts, actingAccountId, actingLabel, toast)
+        }
+        item {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+            value = search, onValueChange = { search = it },
+            label = { Text("Cari tugas") }, singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Chip("Semua", statusFilter == null) { statusFilter = null }
+            TeamTaskStatus.entries.forEach { status ->
+                Chip(status.label, statusFilter == status) { statusFilter = status }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SmallButton("+ Tugas") { creating = true }
+            SmallButton("+ Workflow") { workflowDialog = true }
+        }
+        }
+        }
+            if (tasks.isEmpty()) {
+                item {
+                    Text(
+                        "Belum ada tugas di papan. Buat tugas atau workflow " +
+                            "Riset/Produksi/Review/Upload.",
+                        fontSize = 12.sp, color = MuseColors.TextSecondary
+                    )
+                }
+            }
+            items(tasks, key = { it.id }) { task ->
+                val lock = TeamLogic.activeLock(state, TeamLogic.taskSurface(task.id))
+                val mine = task.ownerAccountId == actingAccountId ||
+                    task.handoffToAccountId == actingAccountId
+                val canEdit = TeamLogic.canEditTask(state, task, actingAccountId)
+                Card {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            task.title, fontWeight = FontWeight.Bold, fontSize = 14.sp,
+                            color = MuseColors.TextPrimary,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 2, overflow = TextOverflow.Ellipsis
+                        )
+                        StatusPill(
+                            task.status.label,
+                            danger = task.status == TeamTaskStatus.BLOCKER,
+                            ok = task.status == TeamTaskStatus.DONE
+                        )
+                    }
+                    if (task.workflowName.isNotBlank()) {
+                        Text(
+                            "Workflow ${task.workflowName} • tahap ${task.stageIndex + 1}: " +
+                                task.stageName,
+                            fontSize = 11.sp, color = MuseColors.AccentText
+                        )
+                    }
+                    Text(
+                        "Pemilik: ${accountLabels[task.ownerAccountId] ?: task.ownerAccountId.ifBlank { "-" }}" +
+                            " • Tenggat: ${fmtDate(task.dueAtEpochMs)}" +
+                            if (mine) " • tahapmu" else " • read-only untukmu",
+                        fontSize = 11.sp, color = MuseColors.TextSecondary
+                    )
+                    if (task.description.isNotBlank()) {
+                        Text(
+                            task.description, fontSize = 12.sp,
+                            color = MuseColors.TextPrimary, maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (task.evidenceText.isNotBlank() || task.evidenceFileId.isNotBlank()) {
+                        val evidenceFile = state.files
+                            .firstOrNull { it.id == task.evidenceFileId }
+                        Text(
+                            "Bukti selesai: ${task.evidenceText}" +
+                                (evidenceFile?.let {
+                                    " [${it.name} v${it.activeVersion}]"
+                                } ?: ""),
+                            fontSize = 11.sp, color = MuseColors.StatusLiveText
+                        )
+                    }
+                    if (lock != null) {
+                        Text(
+                            "Dikunci editor: ${lock.holderLabel} sejak " +
+                                fmtDate(lock.acquiredAtEpochMs),
+                            fontSize = 11.sp, color = MuseColors.StatusDangerText
+                        )
+                    }
+                    TeamLogic.stageGateBlocker(state, task)?.let { gate ->
+                        Text(gate, fontSize = 11.sp, color = MuseColors.StatusInfoText)
+                    }
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (lock == null || lock.holderAccountId == actingAccountId) {
+                            SmallButton(if (lock == null) "Kunci editor" else "Perpanjang kunci") {
+                                when (val result = TeamLogic.acquireLock(
+                                    store.state, TeamLogic.taskSurface(task.id),
+                                    actingAccountId, actingLabel
+                                )) {
+                                    is com.museai.container.LockResult.Acquired ->
+                                        store.mutate { result.state }
+                                    is com.museai.container.LockResult.Conflict ->
+                                        toast("Dikunci oleh ${result.holder.holderLabel}")
+                                }
+                            }
+                        }
+                        if (lock?.holderAccountId == actingAccountId) {
+                            SmallButton("Lepas kunci") {
+                                store.mutate {
+                                    TeamLogic.releaseLock(
+                                        it, TeamLogic.taskSurface(task.id), actingAccountId
+                                    )
+                                }
+                            }
+                        }
+                        if (lock != null && actingAccountId == TEAM_OWNER_ID) {
+                            SmallButton("Lepas paksa") {
+                                store.mutate {
+                                    TeamLogic.forceReleaseLock(
+                                        it, TeamLogic.taskSurface(task.id), actingLabel
+                                    )
+                                }
+                                toast("Kunci dilepas paksa, tercatat di audit.")
+                            }
+                        }
+                        SmallButton("Edit") {
+                            if (canEdit) editing = task
+                            else toast(
+                                "Read-only: ini bukan tahapmu atau sedang dikunci. " +
+                                    "Minta handoff atau usulkan keputusan baru."
+                            )
+                        }
+                        if (task.workflowId.isNotBlank() &&
+                            task.status != TeamTaskStatus.DONE
+                        ) {
+                            SmallButton("Lanjut tahap") {
+                                val (next, error) = TeamLogic.advanceStage(
+                                    store.state, task.id, actingAccountId, actingLabel
+                                )
+                                if (error != null) toast(error)
+                                else {
+                                    store.mutate { next }
+                                    toast("Tahap selesai, handoff ke tahap berikutnya.")
+                                }
+                            }
+                        }
+                        SmallButton("Handoff") { handoffTask = task }
+                        SmallButton("Riwayat") {
+                            historyTaskId =
+                                if (historyTaskId == task.id) null else task.id
+                        }
+                        if (actingAccountId == TEAM_OWNER_ID) {
+                            SmallButton("Hapus") {
+                                store.mutate {
+                                    TeamLogic.deleteTask(it, task.id, actingLabel)
+                                }
+                            }
+                        }
+                    }
+                    if (historyTaskId == task.id) {
+                        task.history.takeLast(12).forEach { entry ->
+                            Text(
+                                "${fmtDate(entry.atEpochMs)} • ${entry.actor}: " +
+                                    "${entry.action} ${entry.detail}",
+                                fontSize = 10.sp, color = MuseColors.TextMuted
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    if (creating || editing != null) {
+        TaskDialog(
+            initial = editing,
+            accounts = accounts,
+            files = state.files,
+            onDismiss = { creating = false; editing = null },
+            onSave = { task ->
+                val withGroup = task.copy(
+                    groupId = task.groupId.ifBlank { activeGroupId }
+                )
+                val (next, error) = TeamLogic.editTaskAsAccount(
+                    store.state, withGroup, actingAccountId, actingLabel
+                )
+                if (error != null) toast(error)
+                else {
+                    store.mutate { next }
+                    toast("Tugas tersimpan di papan Satu Meja.")
+                }
+                creating = false; editing = null
+            }
+        )
+    }
+    if (workflowDialog) {
+        WorkflowDialog(
+            accounts = accounts,
+            onDismiss = { workflowDialog = false },
+            onCreate = { templateId, title, owners, due ->
+                store.mutate {
+                    TeamLogic.createWorkflow(
+                        it, templateId, activeGroupId, title, owners, due, actingLabel
+                    )
+                }
+                workflowDialog = false
+                toast("Workflow dibuat jadi rangkaian tugas di papan.")
+            }
+        )
+    }
+    handoffTask?.let { task ->
+        AlertDialog(
+            onDismissRequest = { handoffTask = null },
+            title = { Text("Handoff tugas") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(task.title, fontSize = 13.sp)
+                    accounts.forEach { account ->
+                        SmallButton("Ke ${account.label}") {
+                            store.mutate {
+                                TeamLogic.handoffTask(
+                                    it, task.id, account.id, account.label, actingLabel
+                                )
+                            }
+                            handoffTask = null
+                            toast("Handoff ke ${account.label} tercatat.")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { handoffTask = null }) { Text("Batal") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun TaskDialog(
+    initial: TeamTask?,
+    accounts: List<MuseAccount>,
+    files: List<TeamFile>,
+    onDismiss: () -> Unit,
+    onSave: (TeamTask) -> Unit
+) {
+    var title by remember { mutableStateOf(initial?.title ?: "") }
+    var description by remember { mutableStateOf(initial?.description ?: "") }
+    var ownerId by remember { mutableStateOf(initial?.ownerAccountId ?: "") }
+    var dueText by remember {
+        mutableStateOf(
+            initial?.dueAtEpochMs?.takeIf { it > 0 }?.let {
+                SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(it))
+            } ?: ""
+        )
+    }
+    var status by remember { mutableStateOf(initial?.status ?: TeamTaskStatus.QUEUE) }
+    var evidence by remember { mutableStateOf(initial?.evidenceText ?: "") }
+    var evidenceFileId by remember { mutableStateOf(initial?.evidenceFileId ?: "") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial == null) "Tugas baru" else "Edit tugas") },
+        text = {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    OutlinedTextField(title, { title = it }, label = { Text("Judul") },
+                        modifier = Modifier.fillMaxWidth())
+                }
+                item {
+                    OutlinedTextField(description, { description = it },
+                        label = { Text("Deskripsi / catatan") },
+                        modifier = Modifier.fillMaxWidth())
+                }
+                item {
+                    Text("Pemilik tahap", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Chip("Belum ada", ownerId.isBlank()) { ownerId = "" }
+                        accounts.forEach { account ->
+                            Chip(account.label, ownerId == account.id) {
+                                ownerId = account.id
+                            }
+                        }
+                    }
+                }
+                item {
+                    OutlinedTextField(dueText, { dueText = it },
+                        label = { Text("Tenggat (yyyy-MM-dd, kosong = tidak ada)") },
+                        singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
+                item {
+                    Text("Status", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        TeamTaskStatus.entries.forEach { item ->
+                            Chip(item.label, status == item) { status = item }
+                        }
+                    }
+                }
+                item {
+                    OutlinedTextField(evidence, { evidence = it },
+                        label = { Text("Bukti selesai (teks/link)") },
+                        modifier = Modifier.fillMaxWidth())
+                }
+                if (files.isNotEmpty()) {
+                    item {
+                        Text("File bukti (versi aktif)", fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold)
+                        Row(
+                            Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Chip("Tidak ada", evidenceFileId.isBlank()) {
+                                evidenceFileId = ""
+                            }
+                            files.forEach { file ->
+                                Chip(
+                                    "${file.name} v${file.activeVersion}",
+                                    evidenceFileId == file.id
+                                ) { evidenceFileId = file.id }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val due = runCatching {
+                    if (dueText.isBlank()) 0L
+                    else SimpleDateFormat("yyyy-MM-dd", Locale.US)
+                        .parse(dueText.trim())?.time ?: 0L
+                }.getOrDefault(0L)
+                onSave(
+                    (initial ?: TeamTask(title = title)).copy(
+                        title = title.ifBlank { "Tugas tanpa judul" },
+                        description = description,
+                        ownerAccountId = ownerId,
+                        dueAtEpochMs = due,
+                        status = status,
+                        evidenceText = evidence,
+                        evidenceFileId = evidenceFileId
+                    )
+                )
+            }) { Text("Simpan") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Batal") }
+        }
+    )
+}
+
+@Composable
+private fun WorkflowDialog(
+    accounts: List<MuseAccount>,
+    onDismiss: () -> Unit,
+    onCreate: (String, String, List<String>, Long) -> Unit
+) {
+    var templateId by remember { mutableStateOf("produksi") }
+    var title by remember { mutableStateOf("") }
+    var dueText by remember { mutableStateOf("") }
+    val template = TeamLogic.workflowTemplates.first { it.id == templateId }
+    var owners by remember(templateId) {
+        mutableStateOf(template.stages.map { accounts.firstOrNull()?.id ?: "" })
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Workflow baru") },
+        text = {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        TeamLogic.workflowTemplates.forEach { item ->
+                            Chip(item.name, templateId == item.id) {
+                                templateId = item.id
+                            }
+                        }
+                    }
+                }
+                item {
+                    OutlinedTextField(title, { title = it },
+                        label = { Text("Nama pekerjaan") },
+                        modifier = Modifier.fillMaxWidth())
+                }
+                item {
+                    OutlinedTextField(dueText, { dueText = it },
+                        label = { Text("Tenggat akhir (yyyy-MM-dd)") },
+                        singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
+                items(template.stages.size) { index ->
+                    val stage = template.stages[index]
+                    Column {
+                        Text(
+                            "Tahap ${index + 1}: ${stage.name}" +
+                                if (stage.requiresFileReceipt)
+                                    " (butuh file + receipt)" else "",
+                            fontSize = 12.sp, fontWeight = FontWeight.Bold
+                        )
+                        Row(
+                            Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            accounts.forEach { account ->
+                                Chip(
+                                    account.label,
+                                    owners.getOrNull(index) == account.id
+                                ) {
+                                    owners = owners.toMutableList().also {
+                                        while (it.size <= index) it.add("")
+                                        it[index] = account.id
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val due = runCatching {
+                    if (dueText.isBlank()) 0L
+                    else SimpleDateFormat("yyyy-MM-dd", Locale.US)
+                        .parse(dueText.trim())?.time ?: 0L
+                }.getOrDefault(0L)
+                onCreate(
+                    templateId,
+                    title.ifBlank { template.name },
+                    owners,
+                    due
+                )
+            }) { Text("Buat workflow") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Batal") }
+        }
+    )
+}
+
+// ---------------- File bersama ----------------
+
+@Composable
+private fun FilesTab(
+    store: TeamWorkspaceStore,
+    activeGroupId: String,
+    actingAccountId: String,
+    actingLabel: String,
+    toast: (String) -> Unit
+) {
+    val state = store.state
+    val scope = rememberCoroutineScope()
+    var pendingVersionFileId by remember { mutableStateOf<String?>(null) }
+    var receiptsFileId by remember { mutableStateOf<String?>(null) }
+
+    val filePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val existingId = pendingVersionFileId
+            pendingVersionFileId = null
+            scope.launch {
+                val message = withContext(Dispatchers.IO) {
+                    store.addSharedFile(uri, activeGroupId, actingLabel, existingId)
+                }
+                toast(message)
+            }
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SmallButton("+ File bersama") {
+                pendingVersionFileId = null
+                filePicker.launch(arrayOf("*/*"))
+            }
+        }
+        Text(
+            "Satu salinan di Satu Meja, versi aktif tunggal. Versi lama " +
+                "ditandai digantikan, tidak ada dua versi beredar.",
+            fontSize = 11.sp, color = MuseColors.TextSecondary
+        )
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (state.files.isEmpty()) {
+                item {
+                    Text("Belum ada file bersama.", fontSize = 12.sp,
+                        color = MuseColors.TextSecondary)
+                }
+            }
+            items(state.files, key = { it.id }) { file ->
+                val active = file.active
+                val fileReceipts = state.receipts.filter { it.fileId == file.id }
+                Card {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            file.name, fontWeight = FontWeight.Bold, fontSize = 14.sp,
+                            color = MuseColors.TextPrimary,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 2, overflow = TextOverflow.Ellipsis
+                        )
+                        StatusPill("v${file.activeVersion} aktif", ok = true)
+                    }
+                    Text(
+                        "${active?.storage?.name ?: "-"} • ${fmtSize(active?.sizeBytes ?: 0)}" +
+                            " • oleh ${active?.uploadedBy ?: "-"}" +
+                            " • ${fmtDate(active?.uploadedAtEpochMs ?: 0)}",
+                        fontSize = 11.sp, color = MuseColors.TextSecondary
+                    )
+                    Text(
+                        "Hash: ${active?.sha256?.take(16) ?: "-"}… • " +
+                            "receipt: ${fileReceipts.count { it.openable }} bisa dibuka",
+                        fontSize = 10.sp, color = MuseColors.TextMuted
+                    )
+                    file.versions.sortedByDescending { it.version }.forEach { version ->
+                        Text(
+                            "v${version.version} ${if (version.superseded) "(digantikan)" else "(aktif)"}" +
+                                " • ${version.storage.name} • ${fmtSize(version.sizeBytes)}" +
+                                " • ${version.uploadedBy}",
+                            fontSize = 10.sp, color = MuseColors.TextMuted
+                        )
+                    }
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SmallButton("Buka + receipt") {
+                            scope.launch {
+                                val message = withContext(Dispatchers.IO) {
+                                    store.openSharedFile(
+                                        file, actingAccountId, actingLabel
+                                    )
+                                }
+                                toast(message)
+                            }
+                        }
+                        SmallButton("Versi baru") {
+                            pendingVersionFileId = file.id
+                            filePicker.launch(arrayOf("*/*"))
+                        }
+                        SmallButton("Receipt") {
+                            receiptsFileId =
+                                if (receiptsFileId == file.id) null else file.id
+                        }
+                    }
+                    if (receiptsFileId == file.id) {
+                        if (fileReceipts.isEmpty()) {
+                            Text("Belum ada receipt.", fontSize = 11.sp,
+                                color = MuseColors.TextMuted)
+                        }
+                        fileReceipts.forEach { receipt ->
+                            Text(
+                                "${receipt.fileName} v${receipt.version} • " +
+                                    "${fmtSize(receipt.sizeBytes)} • " +
+                                    "dari ${receipt.senderLabel} ke ${receipt.recipientLabel} • " +
+                                    "${fmtDate(receipt.atEpochMs)} • " +
+                                    if (receipt.openable) "bisa dibuka"
+                                    else "gagal: ${receipt.detail}",
+                                fontSize = 10.sp,
+                                color = if (receipt.openable)
+                                    MuseColors.StatusLiveText
+                                else MuseColors.StatusDangerText
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------- Rak Konektor ----------------
+
+@Composable
+private fun ConnectorsTab(
+    store: TeamWorkspaceStore,
+    accounts: List<MuseAccount>,
+    actingAccountId: String,
+    actingLabel: String,
+    toast: (String) -> Unit
+) {
+    val state = store.state
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+    var search by remember { mutableStateOf("") }
+    var category by remember { mutableStateOf("Semua") }
+    var importDialog by remember { mutableStateOf(false) }
+    var receiptsConnectorId by remember { mutableStateOf<String?>(null) }
+
+    val registry = ConnectorLogic.registry(state)
+    val categories = listOf("Semua") + registry.map { it.category }.distinct()
+    val visible = registry.filter { connector ->
+        (category == "Semua" || connector.category == category) &&
+            (search.isBlank() || connector.name.contains(search, true) ||
+                connector.provider.contains(search, true))
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            "Rak Konektor di Satu Meja: semua anggota sama-sama tahu konektor " +
+                "apa yang tersedia, pemiliknya, izinnya, statusnya, dan hasil " +
+                "terakhirnya. Katalog pihak ketiga belum berarti akses API: " +
+                "perlu OAuth resmi penyedia oleh pemilik.",
+            fontSize = 11.sp, color = MuseColors.TextSecondary
+        )
+        OutlinedTextField(
+            search, { search = it }, label = { Text("Cari konektor") },
+            singleLine = true, modifier = Modifier.fillMaxWidth()
+        )
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            categories.forEach { item ->
+                Chip(item, category == item) { category = item }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SmallButton("Impor manifest") { importDialog = true }
+            SmallButton("Ekspor manifest") {
+                clipboard.setText(
+                    AnnotatedString(ConnectorLogic.exportManifest(registry))
+                )
+                toast("Manifest Rak Konektor disalin ke clipboard.")
+            }
+        }
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(visible, key = { it.id }) { connector ->
+                val lock = TeamLogic.activeLock(
+                    state, ConnectorLogic.connectorSurface(connector.id)
+                )
+                val allowedAll = ConnectorLogic.canUseConnector(
+                    state, connector.id, TEAM_ALL_MEMBERS
+                )
+                val receipts = state.connectorReceipts
+                    .filter { it.connectorId == connector.id }
+                Card {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                connector.name, fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp, color = MuseColors.TextPrimary
+                            )
+                            Text(
+                                "${connector.provider} • ${connector.category} • " +
+                                    connector.kind.label,
+                                fontSize = 11.sp, color = MuseColors.TextSecondary
+                            )
+                        }
+                        StatusPill(
+                            connector.status.label,
+                            ok = connector.status == ConnectorStatus.CONNECTED,
+                            danger = connector.status == ConnectorStatus.UNAVAILABLE
+                        )
+                    }
+                    if (connector.capabilities.isNotEmpty()) {
+                        Text(
+                            connector.capabilities.joinToString(" • "),
+                            fontSize = 11.sp, color = MuseColors.TextPrimary
+                        )
+                    }
+                    Text(
+                        "Pemilik: ${connector.ownerLabel} • Cara hubung: " +
+                            connector.connectMethod,
+                        fontSize = 10.sp, color = MuseColors.TextMuted
+                    )
+                    if (connector.limitations.isNotBlank()) {
+                        Text(
+                            connector.limitations, fontSize = 10.sp,
+                            color = MuseColors.TextMuted
+                        )
+                    }
+                    if (connector.lastReceiptSummary.isNotBlank()) {
+                        Text(
+                            "Terakhir: ${connector.lastReceiptSummary} " +
+                                "(${fmtDate(connector.lastCheckedEpochMs)})",
+                            fontSize = 10.sp, color = MuseColors.AccentText
+                        )
+                    }
+                    if (lock != null) {
+                        Text(
+                            "Permukaan dikunci editor: ${lock.holderLabel}",
+                            fontSize = 11.sp, color = MuseColors.StatusDangerText
+                        )
+                    }
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SmallButton("Buka") {
+                            if (connector.id == "github-release") {
+                                scope.launch {
+                                    toast(
+                                        store.checkGitHubReleaseConnector(
+                                            actingAccountId, actingLabel
+                                        )
+                                    )
+                                }
+                            } else {
+                                toast(
+                                    store.openConnector(
+                                        connector, actingAccountId, actingLabel
+                                    )
+                                )
+                            }
+                        }
+                        if (connector.status != ConnectorStatus.CONNECTED &&
+                            actingAccountId == TEAM_OWNER_ID
+                        ) {
+                            SmallButton("Tandai terhubung") {
+                                store.mutate {
+                                    ConnectorLogic.upsertConnector(
+                                        it,
+                                        connector.copy(
+                                            status = ConnectorStatus.CONNECTED
+                                        ),
+                                        actingLabel
+                                    )
+                                }
+                                toast(
+                                    "${connector.name} ditandai terhubung. " +
+                                        "Pastikan OAuth resmi penyedia sudah selesai."
+                                )
+                            }
+                        }
+                        if (connector.status == ConnectorStatus.CONNECTED &&
+                            actingAccountId == TEAM_OWNER_ID &&
+                            connector.kind != com.museai.container.ConnectorKind.BUILTIN
+                        ) {
+                            SmallButton("Putuskan") {
+                                store.mutate {
+                                    ConnectorLogic.upsertConnector(
+                                        it,
+                                        connector.copy(
+                                            status = ConnectorStatus.NEEDS_CONNECT
+                                        ),
+                                        actingLabel
+                                    )
+                                }
+                            }
+                        }
+                        SmallButton("Kunci permukaan") {
+                            when (val result = TeamLogic.acquireLock(
+                                store.state,
+                                ConnectorLogic.connectorSurface(connector.id),
+                                actingAccountId, actingLabel
+                            )) {
+                                is com.museai.container.LockResult.Acquired ->
+                                    store.mutate { result.state }
+                                is com.museai.container.LockResult.Conflict ->
+                                    toast("Dikunci oleh ${result.holder.holderLabel}")
+                            }
+                        }
+                        SmallButton("Receipt (${receipts.size})") {
+                            receiptsConnectorId =
+                                if (receiptsConnectorId == connector.id) null
+                                else connector.id
+                        }
+                    }
+                    if (actingAccountId == TEAM_OWNER_ID) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "Semua anggota boleh memakai",
+                                fontSize = 11.sp, color = MuseColors.TextSecondary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Switch(
+                                checked = allowedAll,
+                                onCheckedChange = { allowed ->
+                                    store.mutate {
+                                        ConnectorLogic.setConnectorPermission(
+                                            it,
+                                            ConnectorSharePermission(
+                                                connector.id, TEAM_ALL_MEMBERS,
+                                                allowed, actingLabel
+                                            )
+                                        )
+                                    }
+                                }
+                            )
+                        }
+                    }
+                    if (receiptsConnectorId == connector.id) {
+                        receipts.take(10).forEach { receipt ->
+                            Text(
+                                "${fmtDate(receipt.atEpochMs)} • ${receipt.accountLabel} • " +
+                                    "${receipt.inputSummary} → ${receipt.outputSummary} • " +
+                                    if (receipt.success) "berhasil" else "gagal",
+                                fontSize = 10.sp, color = MuseColors.TextMuted
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (importDialog) {
+        var manifestText by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { importDialog = false },
+            title = { Text("Impor manifest konektor") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Tempel manifest JSON. Divalidasi: URL resmi https, " +
+                            "tanpa kredensial, konektor tidak dikenal tidak " +
+                            "menjalankan kode apa pun.",
+                        fontSize = 11.sp
+                    )
+                    OutlinedTextField(
+                        manifestText, { manifestText = it },
+                        label = { Text("Manifest JSON") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val result = ConnectorLogic.parseManifest(manifestText)
+                    result.onSuccess { connectors ->
+                        store.mutate { current ->
+                            var next = current
+                            connectors.forEach { connector ->
+                                next = ConnectorLogic.upsertConnector(
+                                    next, connector, actingLabel
+                                )
+                            }
+                            next
+                        }
+                        toast("${connectors.size} konektor masuk Rak Konektor.")
+                    }.onFailure { error ->
+                        toast("Manifest ditolak: ${error.message}")
+                    }
+                    importDialog = false
+                }) { Text("Impor") }
+            },
+            dismissButton = {
+                TextButton(onClick = { importDialog = false }) { Text("Batal") }
+            }
+        )
+    }
+}
+
+// ---------------- Keputusan ----------------
+
+@Composable
+private fun DecisionsTab(
+    store: TeamWorkspaceStore,
+    activeGroupId: String,
+    actingLabel: String,
+    toast: (String) -> Unit
+) {
+    val state = store.state
+    var creating by remember { mutableStateOf(false) }
+    var showHistory by remember { mutableStateOf(false) }
+    val active = TeamLogic.activeDecisions(state)
+    val history = state.decisions.filter { it.status != TeamDecisionStatus.ACTIVE }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SmallButton("+ Keputusan") { creating = true }
+            Chip("Riwayat digantikan/dibatalkan", showHistory) {
+                showHistory = !showHistory
+            }
+        }
+        Text(
+            "Keputusan terakhir yang berlaku mengikat workflow. Instruksi baru " +
+                "menggantikan yang lama, yang lama otomatis ditandai.",
+            fontSize = 11.sp, color = MuseColors.TextSecondary
+        )
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(active, key = { it.id }) { decision ->
+                Card {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            decision.title, fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp, color = MuseColors.TextPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        StatusPill(decision.status.label, ok = true)
+                    }
+                    if (decision.body.isNotBlank()) {
+                        Text(decision.body, fontSize = 12.sp,
+                            color = MuseColors.TextPrimary)
+                    }
+                    Text(
+                        "Oleh ${decision.createdBy} • ${fmtDate(decision.createdAtEpochMs)}",
+                        fontSize = 10.sp, color = MuseColors.TextMuted
+                    )
+                    SmallButton("Batalkan keputusan") {
+                        store.mutate {
+                            TeamLogic.cancelDecision(it, decision.id, actingLabel)
+                        }
+                    }
+                }
+            }
+            if (showHistory) {
+                items(history, key = { it.id }) { decision ->
+                    Card {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                decision.title, fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp, color = MuseColors.TextMuted,
+                                modifier = Modifier.weight(1f)
+                            )
+                            StatusPill(decision.status.label, danger = true)
+                        }
+                        if (decision.body.isNotBlank()) {
+                            Text(decision.body, fontSize = 11.sp,
+                                color = MuseColors.TextMuted)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (creating) {
+        var title by remember { mutableStateOf("") }
+        var body by remember { mutableStateOf("") }
+        var supersedesId by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { creating = false },
+            title = { Text("Keputusan baru") },
+            text = {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        OutlinedTextField(title, { title = it },
+                            label = { Text("Judul keputusan / usulan workflow") },
+                            modifier = Modifier.fillMaxWidth())
+                    }
+                    item {
+                        OutlinedTextField(body, { body = it },
+                            label = { Text("Isi instruksi") },
+                            modifier = Modifier.fillMaxWidth())
+                    }
+                    item {
+                        Text("Menggantikan keputusan lama (opsional)",
+                            fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Row(
+                            Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Chip("Tidak ada", supersedesId.isBlank()) {
+                                supersedesId = ""
+                            }
+                            active.forEach { decision ->
+                                Chip(
+                                    decision.title.take(28),
+                                    supersedesId == decision.id
+                                ) { supersedesId = decision.id }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    store.mutate {
+                        TeamLogic.proposeWorkflowChange(
+                            it, activeGroupId,
+                            title.ifBlank { "Keputusan tanpa judul" },
+                            body, supersedesId, actingLabel
+                        )
+                    }
+                    creating = false
+                    toast("Keputusan baru berlaku di papan Satu Meja.")
+                }) { Text("Simpan") }
+            },
+            dismissButton = {
+                TextButton(onClick = { creating = false }) { Text("Batal") }
+            }
+        )
+    }
+}
+
+// ---------------- Izin + persetujuan rutin ----------------
+
+@Composable
+private fun PermissionsTab(
+    store: TeamWorkspaceStore,
+    accounts: List<MuseAccount>,
+    actingLabel: String,
+    toast: (String) -> Unit
+) {
+    val state = store.state
+    var approvalDialog by remember { mutableStateOf(false) }
+
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            Text(
+                "Izin berbagi data tim. Papan tugas/file/keputusan dibagikan ke " +
+                    "semua anggota secara bawaan; data analitik privat sampai " +
+                    "pemilik membukanya. Perubahan tercatat di audit.",
+                fontSize = 11.sp, color = MuseColors.TextSecondary
+            )
+        }
+        items(TeamDataCategory.entries, key = { it.name }) { category ->
+            Card {
+                Text(category.label, fontWeight = FontWeight.Bold, fontSize = 14.sp,
+                    color = MuseColors.TextPrimary)
+                PermissionRow(
+                    label = "Semua anggota",
+                    checked = TeamLogic.canView(state, category, TEAM_ALL_MEMBERS) ||
+                        state.permissions.any {
+                            it.category == category &&
+                                it.memberAccountId == TEAM_ALL_MEMBERS && it.allowed
+                        }
+                ) { allowed ->
+                    store.mutate {
+                        TeamLogic.setPermission(
+                            it, SharePermission(
+                                category, TEAM_ALL_MEMBERS, allowed, actingLabel
+                            )
+                        )
+                    }
+                }
+                accounts.forEach { account ->
+                    PermissionRow(
+                        label = account.label,
+                        checked = TeamLogic.canView(state, category, account.id)
+                    ) { allowed ->
+                        store.mutate {
+                            TeamLogic.setPermission(
+                                it, SharePermission(
+                                    category, account.id, allowed, actingLabel
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Persetujuan sekali untuk tugas rutin",
+                fontWeight = FontWeight.Bold, fontSize = 15.sp,
+                color = MuseColors.TextPrimary
+            )
+            Text(
+                "Tugas rutin yang cocok scope tidak meminta izin berulang. " +
+                    "Di luar scope tetap minta. Bisa dicabut kapan saja.",
+                fontSize = 11.sp, color = MuseColors.TextSecondary
+            )
+            Spacer(Modifier.height(6.dp))
+            SmallButton("+ Persetujuan rutin") { approvalDialog = true }
+        }
+        items(state.approvals, key = { it.id }) { approval ->
+            Card {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        approval.title, fontWeight = FontWeight.Bold, fontSize = 13.sp,
+                        color = MuseColors.TextPrimary, modifier = Modifier.weight(1f)
+                    )
+                    StatusPill(
+                        if (approval.revoked) "Dicabut" else "Berlaku",
+                        danger = approval.revoked, ok = !approval.revoked
+                    )
+                }
+                Text(
+                    "Jenis: ${approval.taskKind}" +
+                        (if (approval.connectorId.isNotBlank())
+                            " • konektor: ${approval.connectorId}" else "") +
+                        " • akun: ${approval.accountId}" +
+                        (if (approval.maxUsesPerDay > 0)
+                            " • maks ${approval.maxUsesPerDay}x/hari" else "") +
+                        (if (approval.expiresAtEpochMs > 0)
+                            " • sampai ${fmtDate(approval.expiresAtEpochMs)}" else "") +
+                        " • dipakai ${approval.useTimestamps.size}x",
+                    fontSize = 11.sp, color = MuseColors.TextSecondary
+                )
+                if (!approval.revoked) {
+                    SmallButton("Cabut persetujuan") {
+                        store.mutate {
+                            TeamLogic.revokeApproval(it, approval.id, actingLabel)
+                        }
+                        toast("Persetujuan rutin dicabut.")
+                    }
+                }
+            }
+        }
+    }
+
+    if (approvalDialog) {
+        var title by remember { mutableStateOf("") }
+        var kind by remember { mutableStateOf("") }
+        var connectorId by remember { mutableStateOf("") }
+        var accountId by remember { mutableStateOf(TEAM_ALL_MEMBERS) }
+        var maxPerDay by remember { mutableStateOf("0") }
+        var expiryDays by remember { mutableStateOf("30") }
+        val registry = ConnectorLogic.registry(state)
+        AlertDialog(
+            onDismissRequest = { approvalDialog = false },
+            title = { Text("Persetujuan rutin") },
+            text = {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        OutlinedTextField(title, { title = it },
+                            label = { Text("Judul") }, modifier = Modifier.fillMaxWidth())
+                    }
+                    item {
+                        OutlinedTextField(kind, { kind = it },
+                            label = { Text("Jenis tugas (mis. riset-kompetitor)") },
+                            modifier = Modifier.fillMaxWidth())
+                    }
+                    item {
+                        Text("Konektor dalam scope", fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold)
+                        Row(
+                            Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Chip("Semua", connectorId.isBlank()) { connectorId = "" }
+                            registry.forEach { connector ->
+                                Chip(connector.name, connectorId == connector.id) {
+                                    connectorId = connector.id
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        Text("Akun", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Row(
+                            Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Chip("Semua", accountId == TEAM_ALL_MEMBERS) {
+                                accountId = TEAM_ALL_MEMBERS
+                            }
+                            accounts.forEach { account ->
+                                Chip(account.label, accountId == account.id) {
+                                    accountId = account.id
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        OutlinedTextField(maxPerDay, { maxPerDay = it },
+                            label = { Text("Maks per hari (0 = tanpa batas)") },
+                            singleLine = true, modifier = Modifier.fillMaxWidth())
+                    }
+                    item {
+                        OutlinedTextField(expiryDays, { expiryDays = it },
+                            label = { Text("Berlaku berapa hari (0 = selamanya)") },
+                            singleLine = true, modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val days = expiryDays.toLongOrNull() ?: 0L
+                    store.mutate {
+                        TeamLogic.grantApproval(
+                            it,
+                            RoutineApproval(
+                                title = title.ifBlank { kind },
+                                taskKind = kind.ifBlank { "rutin" },
+                                accountId = accountId,
+                                connectorId = connectorId,
+                                maxUsesPerDay = maxPerDay.toIntOrNull() ?: 0,
+                                expiresAtEpochMs = if (days > 0)
+                                    System.currentTimeMillis() + days * 24 * 3600 * 1000
+                                else 0L,
+                                grantedBy = actingLabel
+                            )
+                        )
+                    }
+                    approvalDialog = false
+                    toast("Persetujuan rutin tersimpan.")
+                }) { Text("Simpan") }
+            },
+            dismissButton = {
+                TextButton(onClick = { approvalDialog = false }) { Text("Batal") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun PermissionRow(
+    label: String,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, fontSize = 12.sp, color = MuseColors.TextSecondary,
+            modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+// ---------------- Notifikasi ----------------
+
+@Composable
+private fun NotificationsTab(store: TeamWorkspaceStore) {
+    val state = store.state
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SmallButton("Tandai semua dibaca") {
+                store.mutate { TeamLogic.markNotificationsRead(it) }
+            }
+        }
+        Text(
+            "Hanya tugas berubah, file diterima, blocker, keputusan baru, dan " +
+                "konektor terhubung/terputus. Bukan setiap pesan chat.",
+            fontSize = 11.sp, color = MuseColors.TextSecondary
+        )
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (state.notifications.isEmpty()) {
+                item {
+                    Text("Belum ada notifikasi tim.", fontSize = 12.sp,
+                        color = MuseColors.TextSecondary)
+                }
+            }
+            items(state.notifications, key = { it.id }) { notif ->
+                Card {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            notif.title,
+                            fontWeight = if (notif.read) FontWeight.Normal
+                            else FontWeight.Bold,
+                            fontSize = 13.sp, color = MuseColors.TextPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        StatusPill(notif.kind.label)
+                    }
+                    if (notif.body.isNotBlank()) {
+                        Text(notif.body, fontSize = 11.sp,
+                            color = MuseColors.TextSecondary)
+                    }
+                    Text(fmtDate(notif.atEpochMs), fontSize = 10.sp,
+                        color = MuseColors.TextMuted)
+                }
+            }
+        }
+    }
+}
