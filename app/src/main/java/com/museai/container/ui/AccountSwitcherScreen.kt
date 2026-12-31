@@ -9,6 +9,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -492,7 +493,7 @@ private fun AccountsPage(
                 account.detectedName?.lowercase(Locale.ROOT)?.contains(query) == true ||
                 account.vmName?.lowercase(Locale.ROOT)?.contains(query) == true
         }
-        when (accountSort) {
+        val sorted = when (accountSort) {
             AccountSort.PINNED_FIRST -> base.sortedWith(
                 compareByDescending<MuseAccount> { it.isPinned }
                     .thenBy { it.sortOrder }
@@ -503,7 +504,12 @@ private fun AccountsPage(
             AccountSort.NAME -> base.sortedBy { it.label.lowercase(Locale.ROOT) }
             AccountSort.MOST_USED -> base.sortedByDescending { it.openCount }
         }
+        // Akun ber-notifikasi selalu naik ke atas (stabil): badge tab
+        // tidak boleh misterius sementara akun sumbernya tenggelam.
+        AccountBadges.unreadFirst(sorted)
     }
+    val unreadAccounts = remember(accounts) { AccountBadges.unreadAccounts(accounts) }
+    val totalUnreadCount = remember(accounts) { AccountBadges.totalUnread(accounts) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -546,10 +552,10 @@ private fun AccountsPage(
                                 overflow = TextOverflow.Ellipsis
                             )
                             val statusLine = when {
-                                telemetry.isProbing -> "Ngopi bareng • memeriksa muse.ai..."
-                                telemetry.museOnline == true -> "Ngopi bareng • Online ${telemetry.museLatencyMs ?: 0} ms"
-                                telemetry.museOnline == false -> "Ngopi bareng • muse.ai offline"
-                                else -> "Ngopi bareng • ${accounts.size} kartu akun"
+                                telemetry.isProbing -> "Memeriksa muse.ai..."
+                                telemetry.museOnline == true -> "Online ${telemetry.museLatencyMs ?: 0} ms"
+                                telemetry.museOnline == false -> "muse.ai offline"
+                                else -> "${accounts.size} akun"
                             }
                             Text(
                                 text = statusLine,
@@ -631,7 +637,7 @@ private fun AccountsPage(
                                     modifier = Modifier.size(17.dp)
                                 )
                                 Text(
-                                    "+ Akun",
+                                    "Akun",
                                     color = Color.White,
                                     style = MaterialTheme.typography.labelLarge,
                                     maxLines = 1
@@ -641,23 +647,6 @@ private fun AccountsPage(
                     }
                 }
             }
-        }
-
-        // Hub ringkasan ala meja warkop: keadaan tim terbaca sekali pandang
-        // sebelum daftar akun, tanpa kartu besar yang memakan layar.
-        item(key = "account_hub_summary", contentType = "hub_summary") {
-            AccountHubSummary(
-                totalAccounts = accounts.size,
-                activeGroupCount = activeCount,
-                warmActiveCount = accounts.count { it.id in groupMemberIds && it.id in warmAccountIds },
-                sleepingCount = newCount,
-                pinnedCount = accounts.count { it.isPinned },
-                lowWeeklyCount = accounts.count { account ->
-                    val used = account.usageQuota?.weeklyUsedPercent
-                    used != null && (100 - used) <= 20
-                },
-                modifier = Modifier.padding(horizontal = 20.dp)
-            )
         }
 
         // Compact filter bar
@@ -699,6 +688,51 @@ private fun AccountsPage(
             }
         }
 
+        if (unreadAccounts.isNotEmpty()) {
+            item(key = "unread_banner", contentType = "unread_banner") {
+                Surface(
+                    onClick = { onOpenAccount(unreadAccounts.first()) },
+                    shape = RoundedCornerShape(14.dp),
+                    color = MuseColors.StatusDangerBg,
+                    border = BorderStroke(1.dp, MuseColors.StatusDanger),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.NotificationsActive,
+                            contentDescription = null,
+                            tint = MuseColors.StatusDanger,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "$totalUnreadCount notifikasi: " +
+                                unreadAccounts.joinToString(", ") {
+                                    "${it.label} (${AccountBadges.badgeLabel(it.unreadCount)})"
+                                },
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MuseColors.StatusDangerText,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            "Buka",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MuseColors.StatusDangerText
+                        )
+                    }
+                }
+            }
+        }
+
         item(key = "account_search_sort", contentType = "search_sort") {
             Column(
                 modifier = Modifier.padding(horizontal = 20.dp),
@@ -709,11 +743,10 @@ private fun AccountsPage(
                         onClick = { searchExpanded = true },
                         shape = CircleShape,
                         color = MuseColors.SurfaceWhite,
-                        border = BorderStroke(1.dp, MuseColors.BorderSubtle),
-                        modifier = Modifier.fillMaxWidth()
+                        border = BorderStroke(1.dp, MuseColors.BorderSubtle)
                     ) {
                         Row(
-                            modifier = Modifier.height(38.dp)
+                            modifier = Modifier.height(34.dp)
                                 .padding(horizontal = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -817,87 +850,6 @@ private fun AccountsPage(
 
 
 @Composable
-private fun AccountHubSummary(
-    totalAccounts: Int,
-    activeGroupCount: Int,
-    warmActiveCount: Int,
-    sleepingCount: Int,
-    pinnedCount: Int,
-    lowWeeklyCount: Int,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MuseColors.SurfaceWhite,
-        border = BorderStroke(1.dp, MuseColors.BorderSubtle),
-        modifier = modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    "Meja akun",
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                    color = MuseColors.TextPrimary
-                )
-                Text(
-                    "$warmActiveCount/$activeGroupCount grup siap",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MuseColors.StatusLiveText
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                HubStatChip("Total", totalAccounts.toString(), Modifier.weight(1f))
-                HubStatChip("Aktif grup", activeGroupCount.toString(), Modifier.weight(1f))
-                HubStatChip("Tidur wajib", sleepingCount.toString(), Modifier.weight(1f))
-                HubStatChip("Pin", pinnedCount.toString(), Modifier.weight(1f))
-            }
-            if (lowWeeklyCount > 0) {
-                Text(
-                    "$lowWeeklyCount akun weekly tersisa 20% atau kurang",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MuseColors.StatusDanger
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun HubStatChip(label: String, value: String, modifier: Modifier = Modifier) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MuseColors.SurfaceMuted,
-        modifier = modifier
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                value,
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                color = MuseColors.TextPrimary,
-                maxLines = 1
-            )
-            Text(
-                label,
-                fontSize = 9.sp,
-                color = MuseColors.TextMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
 private fun CompactAccountRow(
     account: MuseAccount,
     isGroupMember: Boolean,
@@ -908,34 +860,81 @@ private fun CompactAccountRow(
     onTogglePin: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val humanWake = wakeStatus
+        .replace("wake lease tugas grup aktif", "sedang tugas grup")
+        .replace("wake lease tugas aktif", "sedang tugas")
+        .replace("Memulihkan", "Menyiapkan")
     val statusText = when {
-        !isGroupMember -> "Tidur wajib • di luar grup aktif"
-        wakeStatus.isNotBlank() -> wakeStatus
-        isWarmInRam -> "Aktif grup • siap"
-        else -> "Aktif grup • antre bangun"
+        account.unreadCount > 0 ->
+            "${account.unreadCount} pesan baru • " + when {
+                !isGroupMember -> "tidur wajib"
+                humanWake.isNotBlank() -> humanWake.lowercase(Locale.ROOT)
+                isWarmInRam -> "siap"
+                else -> "antre bangun"
+            }
+        !isGroupMember -> "Tidur wajib"
+        humanWake.isNotBlank() -> humanWake
+        isWarmInRam -> "Siap"
+        else -> "Antre bangun"
     }
     val weekly = account.usageQuota?.weeklyUsedPercent?.let { used ->
         "Weekly sisa ${(100 - used).coerceIn(0, 100)}%"
     }
     val reset = account.usageQuota?.weeklyResetText
-        ?.takeIf { it.isNotBlank() }?.let { "reset $it" }
+        ?.takeIf { it.isNotBlank() }
+        ?.let { raw ->
+            // Teks reset Shopee panjang; ambil tanggalnya saja bila ada.
+            val date = Regex("""(\d{1,2}\s+(Jan|Feb|Mar|Apr|Mei|Jun|Jul|Agu|Sep|Okt|Nov|Des)[a-z]*(\s+\d{4})?)""").find(raw)?.value
+            if (date != null) "reset $date" else null
+        }
     EditorialCard(
         onClick = onRowClick,
         shape = RoundedCornerShape(16.dp),
-        containerColor = MuseColors.SurfaceWhite,
-        borderColor = MuseColors.BorderSubtle,
-        borderWidth = 1.dp,
+        containerColor = if (account.unreadCount > 0) {
+            MuseColors.StatusDangerBg
+        } else {
+            MuseColors.SurfaceWhite
+        },
+        borderColor = if (account.unreadCount > 0) {
+            MuseColors.StatusDanger
+        } else {
+            MuseColors.BorderSubtle
+        },
+        borderWidth = if (account.unreadCount > 0) 1.5.dp else 1.dp,
         modifier = modifier.fillMaxWidth()
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            AccountAvatar(
-                account = account, size = 40.dp,
-                showLiveDot = isGroupMember && isWarmInRam
-            )
+            Box {
+                AccountAvatar(
+                    account = account, size = 40.dp,
+                    showLiveDot = isGroupMember && isWarmInRam
+                )
+                if (account.unreadCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = 6.dp, y = (-6).dp)
+                            .defaultMinSize(minWidth = 20.dp, minHeight = 20.dp)
+                            .clip(CircleShape)
+                            .background(MuseColors.StatusDanger)
+                            .border(2.dp, MuseColors.SurfaceWhite, CircleShape)
+                            .padding(horizontal = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = AccountBadges.badgeLabel(account.unreadCount),
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
                     account.label,
@@ -948,10 +947,15 @@ private fun CompactAccountRow(
                 Text(
                     statusText,
                     fontSize = 11.sp,
-                    color = if (isGroupMember) {
-                        MuseColors.StatusLiveText
+                    color = when {
+                        account.unreadCount > 0 -> MuseColors.StatusDangerText
+                        isGroupMember -> MuseColors.StatusLiveText
+                        else -> MuseColors.TextMuted
+                    },
+                    fontWeight = if (account.unreadCount > 0) {
+                        FontWeight.Bold
                     } else {
-                        MuseColors.TextMuted
+                        FontWeight.Normal
                     },
                     maxLines = 1, overflow = TextOverflow.Ellipsis
                 )

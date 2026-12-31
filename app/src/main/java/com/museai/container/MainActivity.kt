@@ -1124,12 +1124,12 @@ class MainActivity : ComponentActivity() {
             val attempts = (wakeAttempts[member.account.id] ?: 0) + 1
             wakeAttempts[member.account.id] = attempts
             groupRoom.setMemberWakeStatus(
-                member.account.id, "Memulihkan • wake lease tugas aktif"
+                member.account.id, "Menyiapkan • sedang tugas"
             )
             teamStore.heartbeatAgent(
                 groupRoom.config.groupId, member.account.id,
                 member.account.label,
-                "Memulihkan • wake lease tugas grup aktif"
+                "Menyiapkan • sedang tugas grup"
             )
             lifecycleScope.launch {
                 val ready = spaceWebViewBridge.warmAccount(member)
@@ -1266,7 +1266,7 @@ class MainActivity : ComponentActivity() {
                         when {
                             !member.hasSavedCookie -> "Belum login"
                             ready && member.account.id in leaseIds ->
-                                "Siap • wake lease tugas aktif"
+                                "Siap • sedang tugas"
                             ready && members.size > maxWarmWebViews -> "Siap • bergiliran"
                             ready -> "Siap"
                             else -> "Gagal • ketuk Bangunkan"

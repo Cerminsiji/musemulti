@@ -906,17 +906,16 @@ internal fun GroupRoomPage(
                 color = MuseColors.SurfaceWhite,
                 border = BorderStroke(1.dp, MuseColors.BorderSubtle),
                 modifier = Modifier
-                    .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 3.dp)
-                    .height(RuangNgopiUiMetrics.SEARCH_HEIGHT_DP.dp)
+                    .height(34.dp)
             ) {
                 Row(
-                    modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(Icons.Rounded.Search, contentDescription = "Cari pesan", tint = MuseColors.TextMuted, modifier = Modifier.size(16.dp))
-                    Text("Cari pesan atau pengirim", color = MuseColors.TextMuted, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp))
+                    Text("Cari pesan", color = MuseColors.TextMuted, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp))
                 }
             }
         } else if (room.messages.isNotEmpty()) {
@@ -964,7 +963,7 @@ internal fun GroupRoomPage(
                             modifier = Modifier.fillMaxWidth().focusRequester(messageSearchFocus)
                         )
                     }
-                    if (messageSearchQuery.isNotBlank()) {
+                    run {
                         Surface(
                             onClick = { messageSearchQuery = ""; messageSearchExpanded = false },
                             shape = CircleShape,

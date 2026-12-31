@@ -16,10 +16,10 @@ enum class AccountFilter(val label: String) {
 }
 
 enum class AccountSort(val label: String) {
-    PINNED_FIRST("Pin dulu"),
-    RECENT("Terbaru dibuka"),
-    NAME("Nama A-Z"),
-    MOST_USED("Paling sering")
+    PINNED_FIRST("Pin"),
+    RECENT("Terbaru"),
+    NAME("A-Z"),
+    MOST_USED("Sering")
 }
 
 enum class ThemeMode(val label: String) {
