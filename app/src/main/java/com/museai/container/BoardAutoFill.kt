@@ -1115,7 +1115,12 @@ object BoardAutoFill {
                     existing.ownerAccountId == task.ownerAccountId &&
                     existing.evidenceText == task.evidenceText &&
                     existing.evidenceFileId == task.evidenceFileId &&
-                    existing.dueAtEpochMs == task.dueAtEpochMs
+                    existing.dueAtEpochMs == task.dueAtEpochMs &&
+                    existing.blockerReason == task.blockerReason &&
+                    existing.workaroundText == task.workaroundText &&
+                    existing.forwardedInfoText == task.forwardedInfoText &&
+                    existing.escalationDueEpochMs ==
+                        task.escalationDueEpochMs
                 if (!unchanged) {
                     next = TeamLogic.upsertTask(next, task, input.senderLabel, now)
                 }
