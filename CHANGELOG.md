@@ -6,6 +6,7 @@
 - Tombol Jeda Semua dan Lanjutkan untuk antrean aksi tanpa menghapus tugas, outbox, atau papan.
 - Prioritas antrean berdasarkan blocker, pemilik tahap, deadline, lalu urutan masuk; pengaman weekly memperingatkan dan menyarankan handoff.
 - Ekspor Papan Kerja ke PDF laporan harian lokal dan shortcut grup di layar utama.
+- Skor kesehatan WebView per akun: siap, lambat, renderer mati, perlu muat ulang, dengan tindakan pemulihan jelas.
 
 ## 1.9.8
 
