@@ -450,70 +450,6 @@ private fun Warkop196Section(
             )
         }
     }
-    // 1.9.9: local PDF daily report, no cookie/credentials inside.
-    val pdfLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/pdf")
-    ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val lines = mutableListOf<String>()
-                    lines += "Laporan Harian Papan Kerja"
-                    lines += "Ringkasan: selesai ${summary.done}, " +
-                        "blocker ${summary.blockers}, " +
-                        "keputusan ${summary.decisions}, " +
-                        "handoff ${summary.handoffs}"
-                    lines += ""
-                    state.tasks.filter { it.groupId == activeGroupId }
-                        .forEach { task ->
-                            lines += "- [${task.status}] ${task.title}" +
-                                if (task.stageName.isNotBlank()) {
-                                    " (${task.stageName})"
-                                } else {
-                                    ""
-                                }
-                            if (task.evidenceText.isNotBlank()) {
-                                lines += "  Bukti: ${task.evidenceText}"
-                            }
-                        }
-                    val document = android.graphics.pdf.PdfDocument()
-                    val paint = android.graphics.Paint().apply {
-                        textSize = 12f
-                    }
-                    var pageNumber = 1
-                    var index = 0
-                    while (index < lines.size || pageNumber == 1) {
-                        val page = document.startPage(
-                            android.graphics.pdf.PdfDocument.PageInfo
-                                .Builder(595, 842, pageNumber).create()
-                        )
-                        var y = 48f
-                        while (index < lines.size && y < 800f) {
-                            page.canvas.drawText(
-                                lines[index].take(95), 40f, y, paint
-                            )
-                            y += 18f
-                            index++
-                        }
-                        document.finishPage(page)
-                        pageNumber++
-                        if (index >= lines.size) break
-                    }
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        document.writeTo(out)
-                    } ?: error("Tidak bisa menulis PDF")
-                    document.close()
-                }
-            }
-            toast(
-                result.fold(
-                    { "PDF laporan Papan Kerja tersimpan." },
-                    { "Ekspor PDF gagal: ${it.message}" }
-                )
-            )
-        }
-    }
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
@@ -649,9 +585,6 @@ private fun Warkop196Section(
                 } else {
                     exportLauncher.launch("warkop-papan-kerja-backup.json")
                 }
-            }
-            SmallButton("Ekspor PDF laporan") {
-                pdfLauncher.launch("laporan-papan-kerja.pdf")
             }
             SmallButton("Impor backup") {
                 if (passphrase.length < 8) {
