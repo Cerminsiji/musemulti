@@ -1960,6 +1960,69 @@ internal fun GroupRoomPage(
                     }
                 }
 
+                Text(
+                    text = "Shortcut grup di layar utama",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = MuseColors.AccentText,
+                    modifier = Modifier
+                        .clickable {
+                            // 1.9.9: pinned shortcut, no dangerous
+                            // permission; launcher may decline.
+                            runCatching {
+                                val shortcutManager = context.getSystemService(
+                                    android.content.pm.ShortcutManager::class.java
+                                )
+                                if (shortcutManager != null &&
+                                    shortcutManager.isRequestPinShortcutSupported
+                                ) {
+                                    val intent = android.content.Intent(
+                                        context,
+                                        com.museai.container.MainActivity::class.java
+                                    ).apply {
+                                        action =
+                                            android.content.Intent.ACTION_VIEW
+                                        putExtra("open_group_room", true)
+                                    }
+                                    val info =
+                                        android.content.pm.ShortcutInfo
+                                            .Builder(context, "ruang-ngopi")
+                                            .setShortLabel(
+                                                room.config
+                                                    .safeRoomDisplayName
+                                                    .take(20)
+                                            )
+                                            .setLongLabel(
+                                                "Buka Ruang Ngopi " +
+                                                    room.config
+                                                        .safeRoomDisplayName
+                                            )
+                                            .setIcon(
+                                                android.graphics.drawable
+                                                    .Icon.createWithResource(
+                                                        context,
+                                                        context.applicationInfo.icon
+                                                    )
+                                            )
+                                            .setIntent(intent)
+                                            .build()
+                                    shortcutManager.requestPinShortcut(
+                                        info, null
+                                    )
+                                }
+                            }
+                        }
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                )
+                if (room.ecoModeLabel.isNotBlank()) {
+                    Text(
+                        text = room.ecoModeLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MuseColors.TextSecondary,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
                 val activeStatus = room.dispatchStatus
                 if (!activeStatus.isNullOrBlank()) {
                     Surface(
@@ -1987,6 +2050,22 @@ internal fun GroupRoomPage(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = if (room.dispatchPaused) {
+                                    "Lanjutkan"
+                                } else {
+                                    "Jeda Semua"
+                                },
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MuseColors.AccentText,
+                                modifier = Modifier
+                                    .clickable {
+                                        room.setDispatchPaused(
+                                            !room.dispatchPaused
+                                        )
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
                             )
                             Text(
                                 text = "Batal",

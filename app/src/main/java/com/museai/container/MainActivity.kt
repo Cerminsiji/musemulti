@@ -1059,7 +1059,36 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         isAppForeground = true
         webViewManager.isAppInForeground = true
-        webViewManager.applySmartRamLimit(this)
+        val ramBudget = webViewManager.applySmartRamLimit(this)
+        // 1.9.9 eco mode: low RAM or battery below 20% lowers the warm
+        // cap and slows polling; status is visible in Ruang Ngopi.
+        val batteryIntent = registerReceiver(
+            null,
+            android.content.IntentFilter(
+                android.content.Intent.ACTION_BATTERY_CHANGED
+            )
+        )
+        val batteryPercent = batteryIntent?.let { intent ->
+            val level = intent.getIntExtra(
+                android.os.BatteryManager.EXTRA_LEVEL, -1
+            )
+            val scale = intent.getIntExtra(
+                android.os.BatteryManager.EXTRA_SCALE, -1
+            )
+            if (level >= 0 && scale > 0) level * 100 / scale else null
+        }
+        val eco = EcoModePolicy.evaluate(
+            batteryPercent = batteryPercent,
+            ramWarningCritical = ramBudget.warning ==
+                RamWarningState.CRITICAL,
+            ramWarning = ramBudget.warning !=
+                RamWarningState.NONE,
+            requestedMaxWarm = maxWarmWebViews
+        )
+        if (eco.active) {
+            webViewManager.maxWarmWebViews = eco.maxWarmWebViews
+        }
+        groupRoom.setEcoModeLabel(EcoModePolicy.label(eco))
         val currentId = activeAccountId
         refreshGroupRoom()
         // Verify renderer/DOM before showing a page that sat idle: blank
@@ -1785,6 +1814,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleNotificationIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra("open_group_room", false) == true) {
+            selectedHomeTab = HomeTab.GROUP_ROOM
+            returnToHome()
+            return
+        }
         if (intent?.getBooleanExtra(
                 MuseNotificationHelper.EXTRA_OPEN_TEAM_BOARD, false
             ) == true

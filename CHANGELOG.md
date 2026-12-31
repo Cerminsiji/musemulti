@@ -1,6 +1,6 @@
 # Change log
 
-## 1.9.10
+## 1.9.11
 
 - Mode hemat otomatis saat RAM rendah atau baterai di bawah 20%: WebView hangat dikurangi, polling diperlambat, statusnya terlihat di Ruang Ngopi.
 - Tombol Jeda Semua dan Lanjutkan untuk antrean aksi tanpa menghapus tugas, outbox, atau papan.
