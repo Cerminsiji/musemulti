@@ -244,9 +244,9 @@ class MuseWebViewManager {
      */
     var maxWarmWebViews: Int
         get() = minOf(requestedMaxWarmWebViews, ramCapMaxWarm ?: requestedMaxWarmWebViews)
-            .coerceIn(1, 4)
+            .coerceIn(1, 3)
         set(value) {
-            requestedMaxWarmWebViews = value.coerceIn(1, 4)
+            requestedMaxWarmWebViews = value.coerceIn(1, 3)
             trimWarmWebViews()
         }
 
@@ -287,15 +287,14 @@ class MuseWebViewManager {
         var recommended = when {
             total <= 0L -> DEFAULT_MAX_WARM_WEBVIEWS
             total < 2 * gib -> 1
-            total < 7 * gib / 2 -> 2
-            total < 6 * gib -> 3
-            else -> 4
+            total < 4 * gib -> 2
+            else -> 3
         }
         if (lowRamDevice) recommended = minOf(recommended, 2)
         val warning = when {
-            lowMemory || (avail in 1 until 384L * 1024L * 1024L) ->
+            lowMemory || (avail in 1 until 512L * 1024L * 1024L) ->
                 RamWarningState.CRITICAL
-            avail in 1 until 768L * 1024L * 1024L -> RamWarningState.WARNING
+            avail in 1 until 1024L * 1024L * 1024L -> RamWarningState.WARNING
             else -> RamWarningState.NONE
         }
         when (warning) {
@@ -303,7 +302,7 @@ class MuseWebViewManager {
             RamWarningState.WARNING -> recommended = minOf(recommended, 2)
             RamWarningState.NONE -> Unit
         }
-        recommended = recommended.coerceIn(1, 4)
+        recommended = recommended.coerceIn(1, 3)
         return RamBudget(
             totalMemBytes = total,
             availMemBytes = avail,
@@ -703,8 +702,22 @@ class MuseWebViewManager {
                 }
             })
 
+            // Renderer background boleh dibunuh sistem lebih dulu;
+            // foreground penting agar tidak blank saat dibuka.
+            runCatching {
+                setRendererPriorityPolicy(
+                    if (forBackground) {
+                        android.webkit.WebView.RENDERER_PRIORITY_WAIVED
+                    } else {
+                        android.webkit.WebView.RENDERER_PRIORITY_IMPORTANT
+                    },
+                    true
+                )
+            }
             settings.apply {
                 javaScriptEnabled = true
+                // Halaman Muse tidak butuh geolocation/zoom berat di latar.
+                setGeolocationEnabled(false)
                 domStorageEnabled = true
                 databaseEnabled = true
                 cacheMode = WebSettings.LOAD_DEFAULT
@@ -3136,7 +3149,7 @@ class MuseWebViewManager {
                 var lastUsageScanAt = 0;
                 var observer = new MutationObserver(function() {
                   if (timer) return;
-                  var wait = Math.max(0, 1500 - (Date.now() - lastUsageScanAt));
+                  var wait = Math.max(0, 4000 - (Date.now() - lastUsageScanAt));
                   timer = setTimeout(function() {
                     timer = null;
                     lastUsageScanAt = Date.now();
@@ -3185,7 +3198,7 @@ class MuseWebViewManager {
                   try {
                     var root = document.querySelector('main') || document.body;
                     if (!root) return '';
-                    var raw = String(root.innerText || '').slice(-30000).replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, '').replace(/\s+/g, ' ').trim();
+                    var raw = String(root.innerText || '').slice(-12000).replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, '').replace(/\s+/g, ' ').trim();
                     return raw;
                   } catch (e) {
                     return '';
@@ -3255,7 +3268,7 @@ class MuseWebViewManager {
                       if (!window.__museInBackground) return;
                       window.__museResetUnreadBaseline();
                       window.__museBgReady = true;
-                      window.__museBgPollTimer = setInterval(checkBackgroundBodyDelta, 3000);
+                      window.__museBgPollTimer = setInterval(checkBackgroundBodyDelta, 6000);
                     }, 1200);
                   } else {
                     window.__museBgBaselineText = '';

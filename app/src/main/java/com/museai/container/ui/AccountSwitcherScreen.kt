@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
@@ -470,6 +471,18 @@ private fun AccountsPage(
     var accountSortName by rememberSaveable { mutableStateOf(AccountSort.PINNED_FIRST.name) }
     val accountSort = AccountSort.entries.firstOrNull { it.name == accountSortName }
         ?: AccountSort.PINNED_FIRST
+    // Jam lokal hidup (1.9.5): bangun sekali per menit, bukan per detik.
+    var clockText by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) {
+        while (true) {
+            val now = java.util.Calendar.getInstance()
+            clockText = "%02d:%02d".format(
+                now.get(java.util.Calendar.HOUR_OF_DAY),
+                now.get(java.util.Calendar.MINUTE)
+            )
+            delay((60 - now.get(java.util.Calendar.SECOND)) * 1000L + 50L)
+        }
+    }
     val activeCount = remember(accounts, groupMemberIds) {
         accounts.count { it.id in groupMemberIds }
     }
@@ -558,7 +571,7 @@ private fun AccountsPage(
                                 else -> "${accounts.size} akun"
                             }
                             Text(
-                                text = statusLine,
+                                text = if (clockText.isBlank()) statusLine else "$clockText • $statusLine",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (telemetry.museOnline == false) MuseColors.StatusDanger else MuseColors.TextSecondary,
                                 maxLines = 1,
@@ -734,9 +747,10 @@ private fun AccountsPage(
         }
 
         item(key = "account_search_sort", contentType = "search_sort") {
-            Column(
+            Row(
                 modifier = Modifier.padding(horizontal = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 if (!searchExpanded && searchQuery.isBlank()) {
                     Surface(
@@ -779,14 +793,15 @@ private fun AccountsPage(
                         focusedTextColor = MuseColors.TextPrimary,
                         unfocusedTextColor = MuseColors.TextPrimary
                     ),
-                    modifier = Modifier.fillMaxWidth().focusRequester(searchFocus)
+                    modifier = Modifier.weight(1.2f).focusRequester(searchFocus)
                 )
                 }
                 Row(
+                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Rounded.Sort, contentDescription = null, tint = MuseColors.TextMuted, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.Sort, contentDescription = "Urutkan akun", tint = MuseColors.TextMuted, modifier = Modifier.size(16.dp))
                     AccountSort.entries.forEach { sort ->
                         val selected = sort == accountSort
                         Surface(
@@ -941,7 +956,7 @@ private fun CompactAccountRow(
                     style = MaterialTheme.typography.labelLarge.copy(
                         fontSize = 14.sp, fontWeight = FontWeight.Bold
                     ),
-                    color = MuseColors.TextPrimary,
+                    color = account.identityColor,
                     maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
                 Text(

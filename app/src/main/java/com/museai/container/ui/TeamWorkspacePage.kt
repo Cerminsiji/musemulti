@@ -420,7 +420,7 @@ private fun RoleCardsSection(
                     Column(Modifier.weight(1f)) {
                         Text(
                             account.label, fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp, color = MuseColors.TextPrimary
+                            fontSize = 14.sp, color = account.identityColor
                         )
                         Text(
                             card?.role?.ifBlank { "Peran belum diisi" }

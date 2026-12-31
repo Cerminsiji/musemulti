@@ -1,5 +1,13 @@
 # Change log
 
+## 1.9.5
+
+- Pencarian pesan fleksibel di sebelah tombol + Grup; pencarian akun dan sort Pin satu baris ringkas.
+- Chip Semua langsung men-tag tiap anggota grup tanpa tag @semua yang dobel.
+- Tiap akun punya warna bubble dan nama sendiri yang konsisten agar balasan bersamaan mudah dibedakan.
+- Jam lokal hidup di header tab Akun dan tombol lampiran sejajar kolom composer.
+- WebView lebih ringan: batas hangat sesuai RAM lebih ketat, renderer background diturunkan prioritasnya, observer dan polling diperlambat.
+
 ## 1.9.1
 
 - Papan Satu Meja terisi otomatis dari chat Ruang Ngopi grup aktif, per grup.

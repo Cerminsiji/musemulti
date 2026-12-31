@@ -944,7 +944,7 @@ internal class GroupRoom(
             }
         }
         if (explicitRecipients.isEmpty()) {
-            return "Tag minimal satu anggota grup (@nama) atau tulis @semua untuk semua anggota grup aktif."
+            return "Tag minimal satu anggota grup (@nama) atau ketuk Semua untuk men-tag semua anggota grup aktif."
         }
         val dispatchTargets = explicitRecipients
         // The board auto-fills after the message is posted (stable id =

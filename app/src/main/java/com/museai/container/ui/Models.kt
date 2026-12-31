@@ -111,6 +111,14 @@ data class MuseAccount(
     val accentColor: Color
         get() = AccentPreset.fromId(accentId).color
 
+    /** Stable per-account identity color (1.9.5): same account, same
+     *  bubble/name color everywhere, even when accent presets repeat. */
+    val identityColor: Color
+        get() = AccountIdentityColors.forAccount(id, label)
+
+    val identityTint: Color
+        get() = identityColor.copy(alpha = 0.10f)
+
     val initials: String
         get() = label
             .trim()
@@ -286,3 +294,20 @@ data class BackupRestorePreview(
     val exportedAtText: String = "",
     val encrypted: Boolean = false
 )
+
+/** Accessible dark identity palette; tint is derived with low alpha. */
+object AccountIdentityColors {
+    private val palette = listOf(
+        Color(0xFF1B6B3A), Color(0xFF1756A9), Color(0xFF8A3B12),
+        Color(0xFF6D28A8), Color(0xFFA4133C), Color(0xFF0F766E),
+        Color(0xFF9A3412), Color(0xFF1D4ED8), Color(0xFF7C2D12),
+        Color(0xFF166534), Color(0xFF86198F), Color(0xFF0E7490)
+    )
+
+    fun forAccount(id: String, label: String): Color {
+        val key = id.ifBlank { label }
+        var hash = 0
+        for (ch in key) hash = hash * 31 + ch.code
+        return palette[((hash % palette.size) + palette.size) % palette.size]
+    }
+}
