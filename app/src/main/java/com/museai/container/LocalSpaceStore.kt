@@ -131,6 +131,26 @@ internal class LocalSpaceStore(context: Context) {
 
     fun activeGroupId(): String = prefs.getString(KEY_ACTIVE_GROUP_ID, "") ?: ""
 
+
+    /** 1.9.6 backup restore: merge/replace group metadata by ID, no dupes. */
+    fun importGroupsMetadata(
+        imported: List<WarkopGroup>, replace: Boolean
+    ): List<WarkopGroup> = synchronized(lock) {
+        val current = readGroupsLocked()
+        val merged = if (replace && imported.isNotEmpty()) {
+            imported.distinctBy { it.id }
+        } else {
+            val seen = current.map { it.id }.toMutableSet()
+            current + imported.filter { seen.add(it.id) }
+        }
+        val active = merged.firstOrNull { it.id == activeGroupId() }
+            ?: merged.firstOrNull()
+        if (merged.isNotEmpty() && active != null) {
+            writeGroupsLocked(merged, active.id)
+        }
+        readGroupsLocked()
+    }
+
     fun loadConfig(): SpaceConfig = synchronized(lock) {
         val groups = readGroupsLocked()
         val active = groups.firstOrNull { it.id == activeGroupId() } ?: groups.first()

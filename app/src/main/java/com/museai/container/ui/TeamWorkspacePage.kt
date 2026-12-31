@@ -65,6 +65,9 @@ import com.museai.container.TeamTask
 import com.museai.container.TeamRoleCard
 import com.museai.container.TeamTaskStatus
 import com.museai.container.TeamWorkspaceStore
+import com.museai.container.HeldWake
+import com.museai.container.OutboxStatus
+import com.museai.container.Warkop196Logic
 import com.museai.container.WarkopGroup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -103,6 +106,9 @@ fun TeamWorkspacePage(
     groupMemberIds: Set<String> = emptySet(),
     warmAccountIds: Set<String> = emptySet(),
     recoveryStatuses: Map<String, String> = emptyMap(),
+    onReleaseHeld: (List<HeldWake>) -> Unit = {},
+    onRestoreGroups: (org.json.JSONArray, Boolean) -> Unit = { _, _ -> },
+    onRestoreAccountMeta: (org.json.JSONArray) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val memberAccounts = accounts.filter {
@@ -174,7 +180,9 @@ fun TeamWorkspacePage(
                 TeamTab.BOARD -> TasksTab(
                     store, memberAccounts, accountLabels, activeGroupId,
                     actingAccountId, actingLabel, ::toast,
-                    warmAccountIds, recoveryStatuses
+                    warmAccountIds, recoveryStatuses,
+                    onReleaseHeld, groups, accounts,
+                    onRestoreGroups, onRestoreAccountMeta
                 )
                 TeamTab.SETTINGS -> Column {
                     Row(
@@ -354,6 +362,293 @@ private fun ConfirmationQueueSection(
         }
     }
 }
+
+@Composable
+private fun Warkop196Section(
+    store: TeamWorkspaceStore,
+    activeGroupId: String,
+    memberAccounts: List<MuseAccount>,
+    accountLabels: Map<String, String>,
+    toast: (String) -> Unit,
+    onReleaseHeld: (List<HeldWake>) -> Unit,
+    groups: List<WarkopGroup>,
+    allAccounts: List<MuseAccount>,
+    onRestoreGroups: (org.json.JSONArray, Boolean) -> Unit,
+    onRestoreAccountMeta: (org.json.JSONArray) -> Unit
+) {
+    val state = store.state
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var expanded by remember { mutableStateOf(false) }
+    var passphrase by remember { mutableStateOf("") }
+    var takeoverReason by remember { mutableStateOf("") }
+    var pendingPayload by remember { mutableStateOf<org.json.JSONObject?>(null) }
+    var pendingPreview by remember {
+        mutableStateOf<Warkop196Logic.BackupPreview?>(null)
+    }
+    val outbox = state.outbox.filter { it.groupId == activeGroupId }
+    val held = state.heldWakes.filter { it.groupId == activeGroupId }
+    val receipts = state.messageReceipts
+        .filter { it.groupId == activeGroupId }.takeLast(3).reversed()
+    val stale = state.tasks.filter {
+        it.groupId == activeGroupId && Warkop196Logic.canTakeover(state, it)
+    }
+    val summary = store.dailySummary(activeGroupId)
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val groupsJson = org.json.JSONArray().apply {
+                        groups.forEach { group ->
+                            put(org.json.JSONObject().apply {
+                                put("id", group.id); put("name", group.name)
+                                put("roomName", group.roomName)
+                                put(
+                                    "memberAccountIds",
+                                    org.json.JSONArray(group.memberAccountIds)
+                                )
+                                put("accentId", group.accentId)
+                                put("iconId", group.iconId)
+                                put("createdAt", group.createdAt)
+                                put("instructionTemplate", group.instructionTemplate)
+                            })
+                        }
+                    }
+                    val accountsJson = org.json.JSONArray().apply {
+                        allAccounts.forEach { account ->
+                            put(org.json.JSONObject().apply {
+                                put("id", account.id)
+                                put("label", account.label)
+                                put("accentId", account.accentId)
+                                put("avatarIconId", account.avatarIconId)
+                                put("isPinned", account.isPinned)
+                            })
+                        }
+                    }
+                    val envelope = store.exportBoardBackup(
+                        passphrase.toCharArray(), groupsJson, accountsJson
+                    )
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(envelope.toString(2).toByteArray(Charsets.UTF_8))
+                    } ?: error("Tidak bisa menulis file backup")
+                }
+            }
+            toast(
+                result.fold(
+                    { "Backup Papan Kerja terenkripsi tersimpan. " +
+                        "Tanpa passphrase backup tidak bisa dibuka." },
+                    { "Backup gagal: ${it.message}" }
+                )
+            )
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val raw = context.contentResolver.openInputStream(uri)
+                        ?.bufferedReader()?.readText()
+                        ?: error("File backup tidak terbaca")
+                    store.previewBoardBackup(
+                        org.json.JSONObject(raw), passphrase.toCharArray()
+                    )
+                }
+            }
+            result.fold(
+                { (payload, preview) ->
+                    pendingPayload = payload
+                    pendingPreview = preview
+                },
+                { toast("Impor gagal: ${it.message}") }
+            )
+        }
+    }
+
+    Card {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "Outbox, anggaran bangun & backup",
+                    fontWeight = FontWeight.Bold, fontSize = 13.sp,
+                    color = MuseColors.TextPrimary
+                )
+                Text(
+                    summary.text, fontSize = 11.sp,
+                    color = MuseColors.TextSecondary
+                )
+            }
+            SmallButton(if (expanded) "Tutup" else "Buka") {
+                expanded = !expanded
+            }
+        }
+        if (held.isNotEmpty()) {
+            Text(
+                "⏸ ${held.size} bangun tertahan anggaran",
+                fontSize = 11.sp, color = MuseColors.StatusDangerText
+            )
+        }
+        if (!expanded) return@Card
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "Outbox: " + OutboxStatus.entries.joinToString(" • ") { status ->
+                "${status.label} ${outbox.count { it.status == status }}"
+            },
+            fontSize = 11.sp, color = MuseColors.TextPrimary
+        )
+        receipts.forEach { receipt ->
+            Text(
+                "✓ Receipt: ${receipt.recipientLabel} menerima pesan " +
+                    receipt.messageId.take(8),
+                fontSize = 11.sp, color = MuseColors.TextSecondary
+            )
+        }
+        held.forEach { item ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "⏸ ${item.senderLabel} → ${item.targetLabel}: ${item.reason}",
+                    fontSize = 11.sp, color = MuseColors.TextPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                SmallButton("Lepas") { onReleaseHeld(listOf(item)) }
+            }
+        }
+        if (held.size > 1) {
+            SmallButton("Lepas semua tertahan") { onReleaseHeld(held) }
+        }
+        if (stale.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Pemilik diam lama — ambil alih wajib alasan",
+                fontWeight = FontWeight.Bold, fontSize = 12.sp,
+                color = MuseColors.TextPrimary
+            )
+            OutlinedTextField(
+                value = takeoverReason,
+                onValueChange = { takeoverReason = it },
+                label = { Text("Alasan ambil alih") },
+                modifier = Modifier.fillMaxWidth(), singleLine = true
+            )
+            stale.forEach { task ->
+                Text(
+                    "• ${task.title} (pemilik " +
+                        (accountLabels[task.ownerAccountId]
+                            ?: task.ownerAccountId) + ")",
+                    fontSize = 11.sp, color = MuseColors.TextPrimary
+                )
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    memberAccounts
+                        .filter { it.id != task.ownerAccountId }
+                        .forEach { account ->
+                            Chip(account.label, false) {
+                                toast(
+                                    store.takeoverTask(
+                                        task.id, account.id, account.label,
+                                        takeoverReason, TEAM_OWNER_LABEL
+                                    )
+                                )
+                            }
+                        }
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "Backup terenkripsi papan + grup + metadata akun. " +
+                "Tanpa cookie sesi/kredensial. Passphrase hilang = " +
+                "backup tidak bisa dibuka.",
+            fontSize = 11.sp, color = MuseColors.TextSecondary
+        )
+        OutlinedTextField(
+            value = passphrase,
+            onValueChange = { passphrase = it },
+            label = { Text("Passphrase backup (min. 8 karakter)") },
+            modifier = Modifier.fillMaxWidth(), singleLine = true
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SmallButton("Ekspor backup") {
+                if (passphrase.length < 8) {
+                    toast("Passphrase backup minimal 8 karakter")
+                } else {
+                    exportLauncher.launch("warkop-papan-kerja-backup.json")
+                }
+            }
+            SmallButton("Impor backup") {
+                if (passphrase.length < 8) {
+                    toast("Isi passphrase backup dulu (min. 8 karakter)")
+                } else {
+                    importLauncher.launch(arrayOf("application/json", "*/*"))
+                }
+            }
+        }
+    }
+
+    val preview = pendingPreview
+    val payload = pendingPayload
+    if (preview != null && payload != null) {
+        AlertDialog(
+            onDismissRequest = {
+                pendingPreview = null; pendingPayload = null
+            },
+            title = { Text("Pratinjau backup") },
+            text = {
+                Text(
+                    "Diekspor ${fmtDate(preview.exportedAtEpochMs)}\n" +
+                        "${preview.tasks} tugas • ${preview.decisions} keputusan • " +
+                        "${preview.files} file • ${preview.receipts} receipt\n" +
+                        "${preview.groups} grup • ${preview.accounts} akun\n\n" +
+                        "Gabung: tambah yang belum ada, tanpa duplikat. " +
+                        "Ganti: papan dan grup diganti isi backup."
+                )
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(onClick = {
+                        store.applyBoardBackup(payload, replace = false)
+                        onRestoreGroups(
+                            payload.optJSONArray("groups")
+                                ?: org.json.JSONArray(), false
+                        )
+                        onRestoreAccountMeta(
+                            payload.optJSONArray("accounts")
+                                ?: org.json.JSONArray()
+                        )
+                        pendingPreview = null; pendingPayload = null
+                        toast("Backup digabung tanpa duplikat")
+                    }) { Text("Gabung") }
+                    TextButton(onClick = {
+                        store.applyBoardBackup(payload, replace = true)
+                        onRestoreGroups(
+                            payload.optJSONArray("groups")
+                                ?: org.json.JSONArray(), true
+                        )
+                        onRestoreAccountMeta(
+                            payload.optJSONArray("accounts")
+                                ?: org.json.JSONArray()
+                        )
+                        pendingPreview = null; pendingPayload = null
+                        toast("Backup dipulihkan (ganti)")
+                    }) { Text("Ganti") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    pendingPreview = null; pendingPayload = null
+                }) { Text("Batal") }
+            }
+        )
+    }
+}
+
 
 @Composable
 private fun SourceUpdatesSection(
@@ -599,7 +894,12 @@ private fun TasksTab(
     actingLabel: String,
     toast: (String) -> Unit,
     warmAccountIds: Set<String> = emptySet(),
-    recoveryStatuses: Map<String, String> = emptyMap()
+    recoveryStatuses: Map<String, String> = emptyMap(),
+    onReleaseHeld: (List<HeldWake>) -> Unit = {},
+    groups: List<WarkopGroup> = emptyList(),
+    allAccounts: List<MuseAccount> = emptyList(),
+    onRestoreGroups: (org.json.JSONArray, Boolean) -> Unit = { _, _ -> },
+    onRestoreAccountMeta: (org.json.JSONArray) -> Unit = {}
 ) {
     val state = store.state
     var editing by remember { mutableStateOf<TeamTask?>(null) }
@@ -685,6 +985,13 @@ private fun TasksTab(
         }
         item {
             ConfirmationQueueSection(store, activeGroupId, actingLabel, toast)
+        }
+        item {
+            Warkop196Section(
+                store, activeGroupId, accounts, accountLabels, toast,
+                onReleaseHeld, groups, allAccounts,
+                onRestoreGroups, onRestoreAccountMeta
+            )
         }
         item {
             RoleCardsSection(

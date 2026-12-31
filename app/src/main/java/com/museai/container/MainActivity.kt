@@ -411,7 +411,33 @@ class MainActivity : ComponentActivity() {
                     groupId, accountId,
                     accounts.associate { it.id to it.label }
                 )
-            }
+            },
+            onOutboxEnqueue = { entries -> teamStore.enqueueOutbox(entries) },
+            onOutboxSending = { messageId, recipientId ->
+                teamStore.markOutboxSending(messageId, recipientId)
+            },
+            onOutboxDelivered = { messageId, recipientId, label ->
+                teamStore.markOutboxDelivered(messageId, recipientId, label)
+            },
+            onOutboxFailed = { messageId, recipientId, error, permanent ->
+                teamStore.markOutboxFailed(
+                    messageId, recipientId, error, permanent
+                )
+            },
+            dueOutboxProvider = { groupId, memberIds ->
+                teamStore.dueOutbox(groupId, memberIds)
+            },
+            wakeGate = { groupId, senderId, senderLabel, targetId,
+                targetLabel, messageId, text, rootId, depth, memberIds ->
+                teamStore.gateWake(
+                    groupId, senderId, senderLabel, targetId, targetLabel,
+                    messageId, text, rootId, depth, memberIds
+                )
+            },
+            releasableHeldProvider = { groupId, memberIds ->
+                teamStore.releasableHeld(groupId, memberIds)
+            },
+            onHeldReleased = { heldIds -> teamStore.releaseHeld(heldIds) }
         )
         // Startup must never wait for network, WebView, or an online account.
         // Local data is loaded defensively: damaged/legacy preferences fall
@@ -577,7 +603,41 @@ class MainActivity : ComponentActivity() {
                                 groupMemberIds = groupRoom.members
                                     .map { it.account.id }.toSet(),
                                 warmAccountIds = warmAccountIds,
-                                recoveryStatuses = recoveryStatuses
+                                recoveryStatuses = recoveryStatuses,
+                                onReleaseHeld = { held ->
+                                    groupRoom.releaseHeldWakes(held)
+                                },
+                                onRestoreGroups = { groupsJson, replace ->
+                                    groupRoom.restoreGroupsMetadata(
+                                        groupsJson, replace
+                                    )
+                                    refreshGroupRoom()
+                                },
+                                onRestoreAccountMeta = { accountsJson ->
+                                    // Metadata only for existing accounts;
+                                    // never cookies/sessions.
+                                    for (i in 0 until accountsJson.length()) {
+                                        val o = accountsJson.optJSONObject(i)
+                                            ?: continue
+                                        val id = o.optString("id")
+                                        if (accounts.none { it.id == id }) {
+                                            continue
+                                        }
+                                        updateAccountField(id) { account ->
+                                            account.copy(
+                                                label = o.optString("label")
+                                                    .ifBlank { account.label },
+                                                accentId = o.optString("accentId")
+                                                    .ifBlank { account.accentId },
+                                                avatarIconId = o.optString("avatarIconId")
+                                                    .ifBlank { account.avatarIconId },
+                                                isPinned = o.optBoolean(
+                                                    "isPinned", account.isPinned
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
                             )
                         },
                         selectedHomeTab = selectedHomeTab,

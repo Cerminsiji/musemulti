@@ -126,9 +126,28 @@ class TeamWorkspaceStore(private val context: Context) {
             state = next
             runCatching { persistLocked(next) }
                 .onFailure { statusMessage = "Gagal menyimpan workspace: ${it.message}" }
-            next.notifications
-                .filter { it.id !in beforeIds && !it.read }
-                .forEach { showAndroidNotification(it) }
+            // 1.9.6 digest: blocker/konfirmasi langsung, sisanya digest.
+            val fresh = next.notifications.filter { it.id !in beforeIds && !it.read }
+            val immediate = fresh.filter { Warkop196Logic.isImmediate(it.kind) }
+            val digested = fresh.filterNot { Warkop196Logic.isImmediate(it.kind) }
+            if (digested.isNotEmpty()) {
+                var routed = next
+                digested.forEach { notif ->
+                    routed = Warkop196Logic.routeNotification(
+                        routed, notif.kind, notif.title, notif.body,
+                        notif.dedupeKey, notif.groupId, notif.atEpochMs
+                    )
+                }
+                routed = routed.copy(notifications = routed.notifications.map {
+                    if (it.id in digested.map { d -> d.id }.toSet()) {
+                        it.copy(read = true)
+                    } else it
+                })
+                state = routed
+                runCatching { persistLocked(routed) }
+            }
+            immediate.forEach { showAndroidNotification(it) }
+            maybeShowDigest()
         }
     }
 
@@ -286,6 +305,163 @@ class TeamWorkspaceStore(private val context: Context) {
                     "pengecualian optimalisasi baterai.",
                 dedupeKey = "wake-failed:$groupId:$accountId"
             )
+        }
+    }
+
+
+    // ---- 1.9.6: outbox, wake budget, takeover, backup, digest ----
+
+    fun enqueueOutbox(entries: List<OutboxEntry>) {
+        if (entries.isEmpty()) return
+        mutate { Warkop196Logic.enqueueOutbox(it, entries) }
+    }
+
+    fun markOutboxSending(messageId: String, recipientAccountId: String) {
+        mutate { Warkop196Logic.markOutboxSending(it, messageId, recipientAccountId) }
+    }
+
+    fun markOutboxDelivered(
+        messageId: String, recipientAccountId: String, recipientLabel: String
+    ) {
+        mutate {
+            Warkop196Logic.markOutboxDelivered(
+                it, messageId, recipientAccountId, recipientLabel
+            )
+        }
+    }
+
+    fun markOutboxFailed(
+        messageId: String, recipientAccountId: String,
+        error: String, permanent: Boolean = false
+    ) {
+        mutate {
+            Warkop196Logic.markOutboxFailed(
+                it, messageId, recipientAccountId, error, permanent
+            )
+        }
+    }
+
+    fun dueOutbox(groupId: String, activeMemberIds: Set<String>): List<OutboxEntry> =
+        Warkop196Logic.dueOutbox(state, groupId, activeMemberIds)
+
+    /** True = boleh bangun sekarang; false = tertahan di Papan Kerja. */
+    fun gateWake(
+        groupId: String, senderAccountId: String, senderLabel: String,
+        targetAccountId: String, targetLabel: String,
+        messageId: String, text: String, rootMessageId: Long,
+        relayDepth: Int, activeMemberIds: Set<String>
+    ): Boolean {
+        val leases = wakeLeaseAccountIds(groupId, activeMemberIds)
+        var allowed = false
+        mutate { current ->
+            when (val decision = Warkop196Logic.gateWake(
+                current, groupId, senderAccountId, senderLabel,
+                targetAccountId, targetLabel, messageId, text,
+                rootMessageId, relayDepth, activeMemberIds, leases
+            )) {
+                is Warkop196Logic.WakeDecision.Allowed -> {
+                    allowed = true; decision.state
+                }
+                is Warkop196Logic.WakeDecision.Held -> {
+                    allowed = false; decision.state
+                }
+            }
+        }
+        if (!allowed) {
+            statusMessage = "Bangun $targetLabel tertahan anggaran; " +
+                "terlihat di Papan Kerja dan bisa dilepas manual."
+        }
+        return allowed
+    }
+
+    fun releasableHeld(
+        groupId: String, activeMemberIds: Set<String>
+    ): List<HeldWake> =
+        Warkop196Logic.releasableHeld(state, groupId, activeMemberIds)
+
+    fun releaseHeld(heldIds: Set<String>) {
+        mutate { Warkop196Logic.releaseHeld(it, heldIds) }
+    }
+
+    fun takeoverTask(
+        taskId: String, newOwnerAccountId: String, newOwnerLabel: String,
+        reason: String, actor: String
+    ): String {
+        val task = state.tasks.firstOrNull { it.id == taskId }
+            ?: return "Tugas tidak ditemukan."
+        if (reason.isBlank()) return "Alasan ambil alih wajib diisi."
+        if (!Warkop196Logic.canTakeover(state, task)) {
+            return "Pemilik belum diam cukup lama; ambil alih belum dibuka."
+        }
+        mutate {
+            Warkop196Logic.takeoverTask(
+                it, taskId, newOwnerAccountId, newOwnerLabel, reason, actor
+            )
+        }
+        statusMessage = "Tugas ${task.title} diambil alih $newOwnerLabel. " +
+            "Receipt tercatat di papan."
+        return statusMessage!!
+    }
+
+    fun exportBoardBackup(
+        passphrase: CharArray,
+        groupsJson: org.json.JSONArray,
+        accountsJson: org.json.JSONArray
+    ): org.json.JSONObject = Warkop196Logic.encryptBackup(
+        Warkop196Logic.backupPayload(state, groupsJson, accountsJson),
+        passphrase
+    )
+
+    fun previewBoardBackup(
+        envelope: org.json.JSONObject, passphrase: CharArray
+    ): Pair<org.json.JSONObject, Warkop196Logic.BackupPreview> {
+        val payload = Warkop196Logic.decryptBackup(envelope, passphrase)
+        return payload to Warkop196Logic.previewBackup(payload)
+    }
+
+    /** replace=false merges by ID (no duplicates); true swaps the board. */
+    fun applyBoardBackup(payload: org.json.JSONObject, replace: Boolean) {
+        val imported = Warkop196Logic.importedState(payload)
+        mutate { current ->
+            if (replace) {
+                imported.copy(
+                    schemaVersion = TeamWorkspaceState.CURRENT_SCHEMA,
+                    locks = emptyList(), wakeEvents = emptyList()
+                )
+            } else {
+                Warkop196Logic.mergeStates(current, imported)
+            }
+        }
+        statusMessage = if (replace) {
+            "Backup Papan Kerja dipulihkan (ganti)."
+        } else {
+            "Backup Papan Kerja digabung tanpa duplikat."
+        }
+    }
+
+    fun dailySummary(groupId: String): Warkop196Logic.DailySummary =
+        Warkop196Logic.dailySummary(state, groupId)
+
+    /** Scheduled digest: at most every 4 hours, never wakes any Muse. */
+    fun maybeShowDigest(now: Long = System.currentTimeMillis()) {
+        if (state.digestEntries.none { it.atEpochMs > state.lastDigestAtEpochMs }) {
+            return
+        }
+        if (now - state.lastDigestAtEpochMs < 4 * 3600 * 1000L) return
+        val text = Warkop196Logic.digestText(state, "", now)
+        if (text.isBlank()) return
+        showAndroidNotification(
+            TeamNotification(
+                kind = TeamNotifKind.TASK_CHANGED,
+                title = "Ringkasan Papan Kerja",
+                body = text, atEpochMs = now,
+                dedupeKey = "digest:$now"
+            )
+        )
+        synchronized(lock) {
+            val next = Warkop196Logic.markDigestSent(state, now)
+            state = next
+            runCatching { persistLocked(next) }
         }
     }
 

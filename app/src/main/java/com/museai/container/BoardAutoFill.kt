@@ -110,15 +110,42 @@ object BoardAutoFill {
                 (extraction.status?.name ?: "") + "|" +
                 extraction.handoffToAccountId
             if (!seen.add(dedupeKey)) return@forEach
-            val mustConfirm = extraction.confidence < APPLY_CONFIDENCE ||
-                extraction.conflictReason.isNotBlank()
+            // 1.9.6 anti dobel: a brand-new task overlapping a running
+            // task warns via the confirmation queue, never silently
+            // duplicates and never hard-blocks.
+            var effective = extraction
+            if (extraction.kind in setOf("TASK", "STATUS", "BLOCKER") &&
+                extraction.conflictReason.isBlank() &&
+                resolveTask(next, input, extraction) == null
+            ) {
+                val overlap = Warkop196Logic.findOverlap(
+                    next, input.groupId,
+                    extraction.taskTitle.ifBlank { extraction.title },
+                    evidenceFileId = extraction.evidenceFileId
+                )
+                if (overlap != null) {
+                    val ownerLabel = input.members.firstOrNull {
+                        it.accountId == overlap.task.ownerAccountId
+                    }?.label ?: next.roleCards.firstOrNull {
+                        it.accountId == overlap.task.ownerAccountId &&
+                            it.groupId == input.groupId
+                    }?.name ?: overlap.task.ownerAccountId.ifBlank { "belum ada pemilik" }
+                    effective = extraction.copy(
+                        conflictReason = "Mirip tugas \"${overlap.task.title}\" " +
+                            "milik $ownerLabel (${overlap.reason}). " +
+                            "Terima hanya bila memang tugas berbeda."
+                    )
+                }
+            }
+            val mustConfirm = effective.confidence < APPLY_CONFIDENCE ||
+                effective.conflictReason.isNotBlank()
             next = if (mustConfirm) {
-                queueConfirmation(next, input, extraction)
+                queueConfirmation(next, input, effective)
             } else {
-                appliedSummaries += extraction.title
+                appliedSummaries += effective.title
                 recordSource(
-                    applyExtraction(next, input, extraction),
-                    input, extraction, applied = true
+                    applyExtraction(next, input, effective),
+                    input, effective, applied = true
                 )
             }
         }

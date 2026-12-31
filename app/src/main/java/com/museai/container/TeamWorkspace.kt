@@ -275,6 +275,69 @@ data class PendingBoardConfirmation(
     val evidenceText: String = ""
 )
 
+
+/** 1.9.6 outbox: grup/handoff message saved locally before dispatch. */
+enum class OutboxStatus(val label: String) {
+    QUEUED("Antre"), SENDING("Mengirim"), DELIVERED("Diterima"),
+    FAILED_PERMANENT("Gagal permanen");
+    companion object { fun fromName(n:String?)=entries.firstOrNull{it.name==n}?:QUEUED }
+}
+data class OutboxEntry(
+    val messageId: String = UUID.randomUUID().toString(),
+    val groupId: String = "",
+    val rootMessageId: Long = 0L,
+    val senderAccountId: String = TEAM_OWNER_ID,
+    val senderLabel: String = TEAM_OWNER_LABEL,
+    val recipientAccountId: String = "",
+    val recipientLabel: String = "",
+    val text: String = "",
+    val status: OutboxStatus = OutboxStatus.QUEUED,
+    val attempts: Int = 0,
+    val createdAtEpochMs: Long = System.currentTimeMillis(),
+    val updatedAtEpochMs: Long = System.currentTimeMillis(),
+    val nextRetryAtEpochMs: Long = 0L,
+    val lastError: String = "",
+    val relayDepth: Int = 0
+)
+data class MessageReceipt(
+    val id: String = UUID.randomUUID().toString(),
+    val messageId: String,
+    val groupId: String = "",
+    val senderLabel: String = "",
+    val recipientAccountId: String = "",
+    val recipientLabel: String = "",
+    val atEpochMs: Long = System.currentTimeMillis(),
+    val detail: String = ""
+)
+data class WakeEvent(
+    val groupId: String, val senderAccountId: String,
+    val targetAccountId: String, val atEpochMs: Long
+)
+data class HeldWake(
+    val id: String = UUID.randomUUID().toString(),
+    val groupId: String = "",
+    val senderAccountId: String = "",
+    val senderLabel: String = "",
+    val targetAccountId: String = "",
+    val targetLabel: String = "",
+    val messageId: String = "",
+    val text: String = "",
+    val rootMessageId: Long = 0L,
+    val relayDepth: Int = 0,
+    val reason: String = "",
+    val heldAtEpochMs: Long = System.currentTimeMillis(),
+    val releaseAtEpochMs: Long = 0L
+)
+data class DigestEntry(
+    val id: String = UUID.randomUUID().toString(),
+    val groupId: String = "",
+    val kind: String = "",
+    val title: String = "",
+    val body: String = "",
+    val atEpochMs: Long = System.currentTimeMillis(),
+    val dedupeKey: String = ""
+)
+
 data class TeamWorkspaceState(
     val schemaVersion: Int = CURRENT_SCHEMA,
     val tasks: List<TeamTask> = emptyList(),
@@ -298,9 +361,15 @@ data class TeamWorkspaceState(
     /** Idempotency keys of chat messages already extracted (capped). */
     val processedMessageKeys: List<String> = emptyList(),
     /** Group that received migrated legacy (blank-group) 1.9.0 board data. */
-    val migratedLegacyGroupId: String = ""
+    val migratedLegacyGroupId: String = "",
+    val outbox: List<OutboxEntry> = emptyList(),
+    val messageReceipts: List<MessageReceipt> = emptyList(),
+    val wakeEvents: List<WakeEvent> = emptyList(),
+    val heldWakes: List<HeldWake> = emptyList(),
+    val digestEntries: List<DigestEntry> = emptyList(),
+    val lastDigestAtEpochMs: Long = 0L
 ) {
-    companion object { const val CURRENT_SCHEMA = 2 }
+    companion object { const val CURRENT_SCHEMA = 3 }
 }
 
 sealed interface LockResult {
@@ -1750,6 +1819,35 @@ object TeamWorkspaceCodec {
                 })
             }
         })
+        root.put("outbox", JSONArray().apply { state.outbox.forEach { e -> put(JSONObject().apply {
+            put("messageId",e.messageId); put("groupId",e.groupId); put("rootMessageId",e.rootMessageId)
+            put("senderAccountId",e.senderAccountId); put("senderLabel",e.senderLabel)
+            put("recipientAccountId",e.recipientAccountId); put("recipientLabel",e.recipientLabel)
+            put("text",e.text); put("status",e.status.name); put("attempts",e.attempts)
+            put("createdAt",e.createdAtEpochMs); put("updatedAt",e.updatedAtEpochMs)
+            put("nextRetryAt",e.nextRetryAtEpochMs); put("lastError",e.lastError); put("relayDepth",e.relayDepth)
+        }) } })
+        root.put("messageReceipts", JSONArray().apply { state.messageReceipts.forEach { r -> put(JSONObject().apply {
+            put("id",r.id); put("messageId",r.messageId); put("groupId",r.groupId)
+            put("senderLabel",r.senderLabel); put("recipientAccountId",r.recipientAccountId)
+            put("recipientLabel",r.recipientLabel); put("at",r.atEpochMs); put("detail",r.detail)
+        }) } })
+        root.put("wakeEvents", JSONArray().apply { state.wakeEvents.forEach { w -> put(JSONObject().apply {
+            put("groupId",w.groupId); put("senderAccountId",w.senderAccountId)
+            put("targetAccountId",w.targetAccountId); put("at",w.atEpochMs)
+        }) } })
+        root.put("heldWakes", JSONArray().apply { state.heldWakes.forEach { h -> put(JSONObject().apply {
+            put("id",h.id); put("groupId",h.groupId); put("senderAccountId",h.senderAccountId)
+            put("senderLabel",h.senderLabel); put("targetAccountId",h.targetAccountId)
+            put("targetLabel",h.targetLabel); put("messageId",h.messageId); put("text",h.text)
+            put("rootMessageId",h.rootMessageId); put("relayDepth",h.relayDepth)
+            put("reason",h.reason); put("heldAt",h.heldAtEpochMs); put("releaseAt",h.releaseAtEpochMs)
+        }) } })
+        root.put("digestEntries", JSONArray().apply { state.digestEntries.forEach { d -> put(JSONObject().apply {
+            put("id",d.id); put("groupId",d.groupId); put("kind",d.kind); put("title",d.title)
+            put("body",d.body); put("at",d.atEpochMs); put("dedupeKey",d.dedupeKey)
+        }) } })
+        root.put("lastDigestAt", state.lastDigestAtEpochMs)
         root.put("audit", historyJson(state.audit))
         return root.toString()
     }
@@ -2043,7 +2141,25 @@ object TeamWorkspaceCodec {
                 List(array.length()) { i -> array.optString(i) }
                     .filter { it.isNotBlank() }
             } ?: emptyList(),
-            migratedLegacyGroupId = root.optString("migratedLegacyGroupId")
+            migratedLegacyGroupId = root.optString("migratedLegacyGroupId"),
+            outbox = root.optJSONArray("outbox")?.let { array -> List(array.length()) { i -> val o=array.getJSONObject(i)
+                OutboxEntry(o.optString("messageId").ifBlank{UUID.randomUUID().toString()},o.optString("groupId"),o.optLong("rootMessageId"),
+                o.optString("senderAccountId"),o.optString("senderLabel"),o.optString("recipientAccountId"),o.optString("recipientLabel"),
+                o.optString("text"),OutboxStatus.fromName(o.optString("status")),o.optInt("attempts"),o.optLong("createdAt"),
+                o.optLong("updatedAt"),o.optLong("nextRetryAt"),o.optString("lastError"),o.optInt("relayDepth")) } } ?: emptyList(),
+            messageReceipts = root.optJSONArray("messageReceipts")?.let { array -> List(array.length()) { i -> val o=array.getJSONObject(i)
+                MessageReceipt(o.optString("id").ifBlank{UUID.randomUUID().toString()},o.optString("messageId"),o.optString("groupId"),
+                o.optString("senderLabel"),o.optString("recipientAccountId"),o.optString("recipientLabel"),o.optLong("at"),o.optString("detail")) } } ?: emptyList(),
+            wakeEvents = root.optJSONArray("wakeEvents")?.let { array -> List(array.length()) { i -> val o=array.getJSONObject(i)
+                WakeEvent(o.optString("groupId"),o.optString("senderAccountId"),o.optString("targetAccountId"),o.optLong("at")) } } ?: emptyList(),
+            heldWakes = root.optJSONArray("heldWakes")?.let { array -> List(array.length()) { i -> val o=array.getJSONObject(i)
+                HeldWake(o.optString("id").ifBlank{UUID.randomUUID().toString()},o.optString("groupId"),o.optString("senderAccountId"),
+                o.optString("senderLabel"),o.optString("targetAccountId"),o.optString("targetLabel"),o.optString("messageId"),
+                o.optString("text"),o.optLong("rootMessageId"),o.optInt("relayDepth"),o.optString("reason"),o.optLong("heldAt"),o.optLong("releaseAt")) } } ?: emptyList(),
+            digestEntries = root.optJSONArray("digestEntries")?.let { array -> List(array.length()) { i -> val o=array.getJSONObject(i)
+                DigestEntry(o.optString("id").ifBlank{UUID.randomUUID().toString()},o.optString("groupId"),o.optString("kind"),
+                o.optString("title"),o.optString("body"),o.optLong("at"),o.optString("dedupeKey")) } } ?: emptyList(),
+            lastDigestAtEpochMs = root.optLong("lastDigestAt")
         )
     }
 }

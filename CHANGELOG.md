@@ -1,5 +1,13 @@
 # Change log
 
+## 1.9.6
+
+- Pesan grup dan handoff tersimpan dulu di outbox lokal dengan ID unik dan receipt penerimaan, jadi tidak hilang saat aplikasi tertutup atau WebView blank dan retry tidak mengirim dobel.
+- Tugas baru yang mirip tugas berjalan diperingatkan di antrean konfirmasi agar tidak dobel produksi; tugas pemilik yang diam lama bisa diambil alih wajib alasan tercatat.
+- Anggaran bangun per pasangan Muse dan per grup menahan mention beruntun di Papan Kerja, bisa dilepas bertahap atau manual, akun luar grup tetap tidak dibangunkan.
+- Backup terenkripsi Papan Kerja, grup, dan metadata akun tanpa cookie sesi, dengan pratinjau serta pilihan gabung tanpa duplikat atau ganti.
+- Blocker dan konfirmasi tetap notifikasi langsung, pembaruan lain masuk digest ringkasan harian Papan Kerja.
+
 ## 1.9.5
 
 - Pencarian pesan fleksibel di sebelah tombol + Grup; pencarian akun dan sort Pin satu baris ringkas.

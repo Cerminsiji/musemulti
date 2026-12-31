@@ -25,6 +25,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
@@ -77,7 +78,23 @@ internal class GroupRoom(
      */
     private val onUserMessagePosted:
         (SpaceMessage, String, List<PendingGroupAttachment>) -> Unit =
-        { _, _, _ -> }
+        { _, _, _ -> },
+    // 1.9.6 outbox + wake budget wiring (persisted in Papan Kerja store).
+    private val onOutboxEnqueue: (List<OutboxEntry>) -> Unit = {},
+    private val onOutboxSending: (String, String) -> Unit = { _, _ -> },
+    private val onOutboxDelivered: (String, String, String) -> Unit =
+        { _, _, _ -> },
+    private val onOutboxFailed: (String, String, String, Boolean) -> Unit =
+        { _, _, _, _ -> },
+    private val dueOutboxProvider:
+        (String, Set<String>) -> List<OutboxEntry> = { _, _ -> emptyList() },
+    private val wakeGate: (
+        String, String, String, String, String, String, String, Long, Int,
+        Set<String>
+    ) -> Boolean = { _, _, _, _, _, _, _, _, _, _ -> true },
+    private val releasableHeldProvider:
+        (String, Set<String>) -> List<HeldWake> = { _, _ -> emptyList() },
+    private val onHeldReleased: (Set<String>) -> Unit = {}
 ) {
     var config by mutableStateOf(
         runCatching { spaceClient.loadConfig() }.getOrDefault(SpaceConfig())
@@ -254,6 +271,127 @@ internal class GroupRoom(
             )
         }
         onGroupSelected(members)
+        resumeOutbox()
+        releaseReleasableHeld()
+    }
+
+    /** 1.9.6: re-dispatch due outbox entries for active members only. */
+    fun resumeOutbox() {
+        if (webBridge == null || members.isEmpty()) return
+        val memberIds = members.map { it.account.id }.toSet()
+        val due = runCatching {
+            dueOutboxProvider(config.groupId, memberIds)
+        }.getOrDefault(emptyList())
+        due.groupBy { it.messageId }.forEach { (messageId, entries) ->
+            val targets = members.filter { member ->
+                entries.any { it.recipientAccountId == member.account.id }
+            }
+            if (targets.isEmpty()) return@forEach
+            val first = entries.first()
+            targets.forEach { onOutboxSending(messageId, it.account.id) }
+            launchParallelAgentRelay(
+                activeConfig = config,
+                targets = targets,
+                roster = members,
+                latestUserText = first.text,
+                replyTo = null,
+                fromSender = if (first.senderAccountId == TEAM_OWNER_ID) {
+                    null
+                } else first.senderLabel,
+                relayDepth = first.relayDepth,
+                afterMessageId = first.rootMessageId,
+                budget = RelayBudget.forRoot(
+                    config, first.rootMessageId, targets.size
+                ),
+                senderAccountId = first.senderAccountId
+                    .takeIf { it != TEAM_OWNER_ID },
+                outboxMessageId = messageId,
+                bypassWakeGate = true
+            )
+        }
+    }
+
+    /** Gradual release of held wakes whose budget window has passed. */
+    fun releaseReleasableHeld() {
+        if (members.isEmpty()) return
+        val memberIds = members.map { it.account.id }.toSet()
+        val releasable = runCatching {
+            releasableHeldProvider(config.groupId, memberIds)
+        }.getOrDefault(emptyList())
+        if (releasable.isNotEmpty()) releaseHeldWakes(releasable)
+    }
+
+    /** Manual/gradual release: held -> outbox -> dispatch (members only). */
+    fun releaseHeldWakes(held: List<HeldWake>) {
+        val memberIds = members.map { it.account.id }.toSet()
+        val valid = held.filter {
+            it.groupId == config.groupId && it.targetAccountId in memberIds
+        }
+        if (valid.isEmpty()) return
+        onHeldReleased(valid.map { it.id }.toSet())
+        valid.groupBy { it.messageId }.forEach { (messageId, items) ->
+            val targets = members.filter { member ->
+                items.any { it.targetAccountId == member.account.id }
+            }
+            val first = items.first()
+            onOutboxEnqueue(targets.map { member ->
+                OutboxEntry(
+                    messageId = messageId, groupId = config.groupId,
+                    rootMessageId = first.rootMessageId,
+                    senderAccountId = first.senderAccountId,
+                    senderLabel = first.senderLabel,
+                    recipientAccountId = member.account.id,
+                    recipientLabel = member.account.label,
+                    text = first.text, relayDepth = first.relayDepth
+                )
+            })
+            launchParallelAgentRelay(
+                activeConfig = config, targets = targets, roster = members,
+                latestUserText = first.text, replyTo = null,
+                fromSender = first.senderLabel,
+                relayDepth = first.relayDepth,
+                afterMessageId = first.rootMessageId,
+                budget = RelayBudget.forRoot(
+                    config, first.rootMessageId, targets.size
+                ),
+                senderAccountId = first.senderAccountId
+                    .takeIf { it != TEAM_OWNER_ID },
+                outboxMessageId = messageId, bypassWakeGate = true
+            )
+        }
+    }
+
+    /** 1.9.6 backup restore of group metadata (merge by ID / replace). */
+    fun restoreGroupsMetadata(groupsJson: org.json.JSONArray, replace: Boolean) {
+        val imported = buildList {
+            for (i in 0 until groupsJson.length()) {
+                val o = groupsJson.optJSONObject(i) ?: continue
+                val id = o.optString("id").trim()
+                if (id.isBlank()) continue
+                val memberIds = o.optJSONArray("memberAccountIds")?.let { arr ->
+                    List(arr.length()) { arr.optString(it) }
+                        .filter { it.isNotBlank() }
+                } ?: emptyList()
+                add(
+                    WarkopGroup(
+                        id = id,
+                        name = o.optString("name").ifBlank { "Ruang Ngopi" },
+                        roomName = o.optString("roomName").ifBlank { id },
+                        memberAccountIds = memberIds,
+                        accentId = o.optString("accentId").ifBlank { "emerald" },
+                        iconId = o.optString("iconId").ifBlank { "coffee" },
+                        createdAt = o.optLong(
+                            "createdAt", System.currentTimeMillis()
+                        ),
+                        instructionTemplate = o.optString("instructionTemplate")
+                    )
+                )
+            }
+        }
+        if (imported.isEmpty()) return
+        groups = spaceClient.importGroupsMetadata(imported, replace)
+        config = spaceClient.loadConfig()
+        refreshActiveMembers()
     }
 
     fun selectGroup(groupId: String): Result<String> {
@@ -489,10 +627,17 @@ internal class GroupRoom(
                 expectedConfig = pollingConfig,
                 expectedPollingGeneration = generation
             )
+            var ticks = 0
             while (isActive && isCurrentGroup(pollingConfig) &&
                 generation == pollingGeneration.get()
             ) {
                 delay(2500L)
+                ticks++
+                if (ticks % 12 == 0) {
+                    // Outbox retry + held-wake gradual release.
+                    resumeOutbox()
+                    releaseReleasableHeld()
+                }
                 if (!isCurrentGroup(pollingConfig) ||
                     generation != pollingGeneration.get()
                 ) break
@@ -846,6 +991,16 @@ internal class GroupRoom(
             return
         }
         errorMessage = null
+        val outboxId = UUID.randomUUID().toString()
+        onOutboxEnqueue(targets.map { member ->
+            OutboxEntry(
+                messageId = outboxId, groupId = config.groupId,
+                rootMessageId = message.id,
+                senderAccountId = TEAM_OWNER_ID, senderLabel = "Anda",
+                recipientAccountId = member.account.id,
+                recipientLabel = member.account.label, text = message.text
+            )
+        })
         launchParallelAgentRelay(
             activeConfig = config,
             targets = targets,
@@ -856,7 +1011,8 @@ internal class GroupRoom(
             relayDepth = 0,
             afterMessageId = message.id,
             budget = RelayBudget.forRoot(config, message.id, targets.size),
-            senderAccountId = null
+            senderAccountId = null,
+            outboxMessageId = outboxId
         )
     }
 
@@ -1054,6 +1210,31 @@ internal class GroupRoom(
                 }
 
                 if (webBridge != null && dispatchTargets.isNotEmpty()) {
+                    val outboxId = UUID.randomUUID().toString()
+                    // Saved locally first: kill/blank never loses it and
+                    // retry reuses this ID (recipient dedupes by receipt).
+                    onOutboxEnqueue(dispatchTargets.map { member ->
+                        OutboxEntry(
+                            messageId = outboxId,
+                            groupId = activeConfig.groupId,
+                            rootMessageId = created.id,
+                            senderAccountId = TEAM_OWNER_ID,
+                            senderLabel = activeConfig.displayName,
+                            recipientAccountId = member.account.id,
+                            recipientLabel = member.account.label,
+                            text = bodyText
+                        )
+                    })
+                    // Owner action clears held wakes / wake counts.
+                    dispatchTargets.forEach { member ->
+                        wakeGate(
+                            activeConfig.groupId, TEAM_OWNER_ID,
+                            activeConfig.displayName, member.account.id,
+                            member.account.label, outboxId, bodyText,
+                            created.id, 0,
+                            currentRoster.map { it.account.id }.toSet()
+                        )
+                    }
                     launchParallelAgentRelay(
                         activeConfig = activeConfig,
                         targets = dispatchTargets,
@@ -1067,7 +1248,8 @@ internal class GroupRoom(
                         budget = RelayBudget.forRoot(
                             activeConfig, created.id, dispatchTargets.size
                         ),
-                        senderAccountId = null
+                        senderAccountId = null,
+                        outboxMessageId = outboxId
                     )
                 }
             }.onFailure { err ->
@@ -1122,11 +1304,28 @@ internal class GroupRoom(
         afterMessageId: Long,
         attachments: List<LocalAttachmentPayload> = emptyList(),
         budget: RelayBudget,
-        senderAccountId: String?
+        senderAccountId: String?,
+        outboxMessageId: String = "",
+        bypassWakeGate: Boolean = false
     ) {
         val bridge = webBridge ?: return
         // Never dispatch into a group the user has already left.
         if (!isCurrentGroup(activeConfig)) return
+        val effectiveOutboxId = outboxMessageId.ifBlank {
+            UUID.randomUUID().toString()
+        }
+        // Estafet/handoff also lands in the outbox before dispatch.
+        onOutboxEnqueue(targets.map { member ->
+            OutboxEntry(
+                messageId = effectiveOutboxId, groupId = activeConfig.groupId,
+                rootMessageId = afterMessageId,
+                senderAccountId = senderAccountId ?: TEAM_OWNER_ID,
+                senderLabel = fromSender ?: "Anda",
+                recipientAccountId = member.account.id,
+                recipientLabel = member.account.label,
+                text = latestUserText, relayDepth = relayDepth
+            )
+        })
         val generation = dispatchGeneration.get()
         val job = scope.launch {
             val failures = mutableListOf<String>()
@@ -1147,6 +1346,30 @@ internal class GroupRoom(
             // bound, and the same pair is never woken twice per root.
             val reservedTargets = mutableListOf<RoomMember>()
             for (member in inGroupTargets) {
+                // Wake budget: agent->agent mention storms are held in
+                // Papan Kerja, never dropped, never wake outside group.
+                if (!bypassWakeGate && senderAccountId != null) {
+                    val allowed = runCatching {
+                        wakeGate(
+                            activeConfig.groupId, senderAccountId,
+                            fromSender ?: senderAccountId, member.account.id,
+                            member.account.label, effectiveOutboxId,
+                            latestUserText, afterMessageId, relayDepth,
+                            roster.map { it.account.id }.toSet()
+                        )
+                    }.getOrDefault(true)
+                    if (!allowed) {
+                        notes.add(
+                            "Bangun ${member.account.label} tertahan " +
+                                "anggaran; terlihat di Papan Kerja."
+                        )
+                        setAccountTaskStatusIfIdle(
+                            member.account.id, AccountTaskPhase.WAITING,
+                            "Tertahan anggaran bangun"
+                        )
+                        continue
+                    }
+                }
                 when (budget.tryReserve(senderAccountId, member.account.id)) {
                     RelayBudget.ReserveResult.RESERVED -> reservedTargets.add(member)
                     RelayBudget.ReserveResult.DUPLICATE_PAIR -> {
@@ -1169,6 +1392,10 @@ internal class GroupRoom(
             val readyTargets = mutableListOf<RoomMember>()
             for (member in reservedTargets) {
                 if (!member.hasSavedCookie) {
+                    onOutboxFailed(
+                        effectiveOutboxId, member.account.id,
+                        "Belum login di muse.ai", true
+                    )
                     failures.add("${member.account.label} belum login di muse.ai")
                     setAccountTaskStatusIfIdle(
                         member.account.id, AccountTaskPhase.FAILED,
@@ -1272,6 +1499,9 @@ internal class GroupRoom(
                                             }
                                             return@withLock
                                         }
+                                        onOutboxSending(
+                                            effectiveOutboxId, member.account.id
+                                        )
                                         setAccountTaskStatus(
                                             member.account.id, AccountTaskPhase.WAKING,
                                             "Membangunkan akun",
@@ -1343,6 +1573,11 @@ internal class GroupRoom(
                                                 return@withContext
                                             }
                                             turnResult.onSuccess { replyText ->
+                                                onOutboxDelivered(
+                                                    effectiveOutboxId,
+                                                    member.account.id,
+                                                    member.account.label
+                                                )
                                                 setMemberWakeStatus(member.account.id, "Siap")
                                                 fetchIncremental(initial = false, expectedConfig = activeConfig)
                                                 val estafet = resolveMentions(
@@ -1449,6 +1684,13 @@ internal class GroupRoom(
                                                 }
                                             }.onFailure { err ->
                                                 if (err is CancellationException) throw err
+                                                onOutboxFailed(
+                                                    effectiveOutboxId,
+                                                    member.account.id,
+                                                    err.localizedMessage
+                                                        ?: "Gagal menjawab",
+                                                    false
+                                                )
                                                 setMemberWakeStatus(member.account.id, "Gagal")
                                                 setAccountTaskStatus(
                                                     member.account.id,
