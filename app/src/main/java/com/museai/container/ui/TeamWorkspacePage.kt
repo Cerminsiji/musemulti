@@ -1262,6 +1262,7 @@ private fun TasksTab(
                                 Text(
                                     when (stage) {
                                         TeamTaskStatus.QUEUE -> "○"
+                                        TeamTaskStatus.PENDING -> "◌"
                                         TeamTaskStatus.RUNNING -> "●"
                                         TeamTaskStatus.REVIEW -> "◐"
                                         TeamTaskStatus.BLOCKER -> "!"
