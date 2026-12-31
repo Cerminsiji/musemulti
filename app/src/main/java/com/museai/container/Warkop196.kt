@@ -378,6 +378,39 @@ object Warkop196Logic {
     ): TeamWorkspaceState =
         state.copy(heldWakes = state.heldWakes.filterNot { it.id in heldIds })
 
+    const val BLOCKER_ESCALATION_MS = 4 * 3600 * 1000L
+
+    /** Overdue blockers escalate on the board + immediate notification. */
+    fun escalateOverdueBlockers(
+        state: TeamWorkspaceState, now: Long = System.currentTimeMillis()
+    ): TeamWorkspaceState {
+        var next = state
+        state.tasks.filter {
+            it.status == TeamTaskStatus.BLOCKER && !it.escalated &&
+                it.escalationDueEpochMs in 1..now
+        }.forEach { task ->
+            next = next.copy(tasks = next.tasks.map {
+                if (it.id == task.id) it.copy(escalated = true) else it
+            })
+            next = TeamLogic.notify(
+                next, TeamNotifKind.BLOCKER,
+                "Eskalasi blocker: ${task.title}",
+                "Penghambat: ${task.blockerReason.ifBlank { task.evidenceText }}. " +
+                    "Pembuka: ${task.blockerOpenerLabel.ifBlank { "pemilik" }}. " +
+                    "Workaround: ${task.workaroundText.ifBlank { "belum dicatat" }}. " +
+                    "Info diteruskan: ${task.forwardedInfoText.ifBlank { "belum" }}.",
+                dedupeKey = "escalation:${task.id}:${task.blockerSinceEpochMs}",
+                now = now, groupId = task.groupId, taskId = task.id
+            )
+            next = next.copy(
+                audit = next.audit + TeamHistoryEntry(
+                    now, "Papan Kerja", "Blocker dieskalasi", task.title
+                )
+            )
+        }
+        return next
+    }
+
     // ---------- 5. Digest + ringkasan harian ----------
 
     fun isImmediate(kind: TeamNotifKind): Boolean =
@@ -645,6 +678,15 @@ object Warkop196Logic {
             pendingConfirmations = mergeBy(
                 current.pendingConfirmations, imported.pendingConfirmations
             ) { it.id },
+            importedSkills = mergeBy(
+                current.importedSkills, imported.importedSkills
+            ) { it.id },
+            networkLinks = mergeBy(
+                current.networkLinks, imported.networkLinks
+            ) { MuseNetworkLogic.pairKey(it.groupId, it.accountAId, it.accountBId) },
+            networkOptInGroups = (
+                current.networkOptInGroups + imported.networkOptInGroups
+                ).distinct(),
             boardUpdates = mergeBy(
                 current.boardUpdates, imported.boardUpdates
             ) { it.id },

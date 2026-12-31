@@ -22,6 +22,7 @@ const val TEAM_MAX_FILE_BYTES = 100L * 1024 * 1024
 
 enum class TeamTaskStatus(val label: String) {
     QUEUE("Antre"),
+    PENDING("Pending"),
     RUNNING("Berjalan"),
     BLOCKER("Blocker"),
     REVIEW("Review"),
@@ -66,7 +67,16 @@ data class TeamTask(
     val sourceMessageKey: String = "",
     val sourceLabel: String = "",
     val sourceConfidence: Int = 0,
-    val autoExtracted: Boolean = false
+    val autoExtracted: Boolean = false,
+    // 1.9.7 blocker flow: never a dead end. Owner keeps working the
+    // parts that can move, workaround + forwarded info are recorded.
+    val blockerReason: String = "",
+    val blockerOpenerLabel: String = "",
+    val blockerSinceEpochMs: Long = 0L,
+    val workaroundText: String = "",
+    val forwardedInfoText: String = "",
+    val escalationDueEpochMs: Long = 0L,
+    val escalated: Boolean = false
 )
 
 /** Role card + journal per Muse on the Satu Meja board. */
@@ -367,7 +377,10 @@ data class TeamWorkspaceState(
     val wakeEvents: List<WakeEvent> = emptyList(),
     val heldWakes: List<HeldWake> = emptyList(),
     val digestEntries: List<DigestEntry> = emptyList(),
-    val lastDigestAtEpochMs: Long = 0L
+    val lastDigestAtEpochMs: Long = 0L,
+    val importedSkills: List<TeamSkill> = emptyList(),
+    val networkLinks: List<NetworkLink> = emptyList(),
+    val networkOptInGroups: List<String> = emptyList()
 ) {
     companion object { const val CURRENT_SCHEMA = 3 }
 }
@@ -1089,6 +1102,12 @@ object TeamLogic {
                 tasks.forEach { task ->
                     val lock = activeLock(state, taskSurface(task.id))
                     lines += "- [${task.status.label}] ${task.title} " +
+                        (if (task.status == TeamTaskStatus.BLOCKER) {
+                            "[penghambat: ${task.blockerReason.ifBlank { task.evidenceText }}; " +
+                                "pembuka: ${task.blockerOpenerLabel.ifBlank { "pemilik" }}; " +
+                                "workaround: ${task.workaroundText.ifBlank { "belum dicatat, wajib isi" }}; " +
+                                "diteruskan: ${task.forwardedInfoText.ifBlank { "belum, wajib teruskan" }}] "
+                        } else "") +
                         "(pemilik: ${label(task.ownerAccountId)}" +
                         (if (task.dueAtEpochMs > 0) ", tenggat: ${task.dueAtEpochMs}" else "") +
                         (if (lock != null) ", kunci editor: ${lock.holderLabel}" else "") +
@@ -1145,11 +1164,21 @@ object TeamLogic {
             lines += "Ada $pending update ambigu/konflik menunggu konfirmasi pemilik; " +
                 "jangan anggap itu sudah berlaku."
         }
-        lines += "Di akhir balasan, tulis update ringkas natural 1-2 kalimat " +
-            "(mis. \"Narasi selesai, file narasi.txt sudah jadi. Blocker menunggu " +
-            "thumbnail. Handoff ke Muse 2 untuk review.\"). Papan mengekstraknya " +
-            "otomatis; baris UPDATE PAPAN: peran=...; status=...; hasil=...; " +
-            "blocker=...; handoff=... juga boleh, tidak wajib format kaku."
+        lines += "WAJIB: setiap balasan, perbarui bagian papanmu sendiri " +
+            "secara aktif. Tulis update terstruktur di akhir balasan: " +
+            "UPDATE PAPAN: tugas=<judul tugasmu>; status=<antre|pending|" +
+            "dikerjakan|blocker|review|selesai>; hasil=<bukti/file aktif>; " +
+            "blocker=<penghambat bila ada>; pembuka=<siapa yang bisa " +
+            "membuka>; workaround=<bagian yang tetap kamu kerjakan>; " +
+            "diteruskan=<info yang sudah kamu teruskan ke siapa>; " +
+            "handoff=<penerima tahap berikut>; keputusan=<keputusan baru " +
+            "bila ada>. Bahasa natural Indonesia juga dikenali parser. " +
+            "Hanya edit bagianmu; bagian Muse lain read-only, tunduk " +
+            "kunci editor, izin berbagi, dan keputusan aktif. " +
+            "BLOCKER BUKAN ALASAN BERHENTI: tetap kerjakan bagian yang " +
+            "bisa jalan, siapkan workaround/fallback, dan teruskan " +
+            "informasi ke pihak yang bisa membuka hambatan serta tahap " +
+            "berikutnya, lalu laporkan ketiganya di update papan."
         if (lines.size <= 2) {
             lines += "Papan grup ini masih kosong atau izin berbagi belum dibuka pemilik."
         }
@@ -1563,7 +1592,13 @@ object TeamLogic {
         val statusText: String = "",
         val result: String = "",
         val blocker: String = "",
-        val handoff: String = ""
+        val handoff: String = "",
+        val taskTitle: String = "",
+        val workaround: String = "",
+        val forwarded: String = "",
+        val opener: String = "",
+        val decision: String = "",
+        val file: String = ""
     )
 
     /**
@@ -1591,7 +1626,13 @@ object TeamLogic {
             statusText = fields["status"] ?: "",
             result = fields["hasil"] ?: fields["update"] ?: "",
             blocker = fields["blocker"] ?: "",
-            handoff = fields["handoff"] ?: ""
+            handoff = fields["handoff"] ?: "",
+            taskTitle = fields["tugas"] ?: "",
+            workaround = fields["workaround"] ?: fields["alternatif"] ?: "",
+            forwarded = fields["diteruskan"] ?: fields["info"] ?: "",
+            opener = fields["pembuka"] ?: fields["menunggu"] ?: "",
+            decision = fields["keputusan"] ?: "",
+            file = fields["file"] ?: fields["bukti"] ?: ""
         )
     }
 
@@ -1679,6 +1720,13 @@ object TeamWorkspaceCodec {
                     put("sourceLabel", task.sourceLabel)
                     put("sourceConfidence", task.sourceConfidence)
                     put("autoExtracted", task.autoExtracted)
+                    put("blockerReason", task.blockerReason)
+                    put("blockerOpenerLabel", task.blockerOpenerLabel)
+                    put("blockerSince", task.blockerSinceEpochMs)
+                    put("workaroundText", task.workaroundText)
+                    put("forwardedInfoText", task.forwardedInfoText)
+                    put("escalationDue", task.escalationDueEpochMs)
+                    put("escalated", task.escalated)
                 })
             }
         })
@@ -1848,6 +1896,13 @@ object TeamWorkspaceCodec {
             put("body",d.body); put("at",d.atEpochMs); put("dedupeKey",d.dedupeKey)
         }) } })
         root.put("lastDigestAt", state.lastDigestAtEpochMs)
+        root.put("importedSkills", JSONArray().apply {
+            state.importedSkills.forEach { put(SkillCodec.encode(it)) }
+        })
+        root.put("networkLinks", JSONArray().apply {
+            state.networkLinks.forEach { put(NetworkCodec.encode(it)) }
+        })
+        root.put("networkOptInGroups", JSONArray(state.networkOptInGroups))
         root.put("audit", historyJson(state.audit))
         return root.toString()
     }
@@ -1902,7 +1957,14 @@ object TeamWorkspaceCodec {
                     sourceMessageKey = o.optString("sourceMessageKey"),
                     sourceLabel = o.optString("sourceLabel"),
                     sourceConfidence = o.optInt("sourceConfidence"),
-                    autoExtracted = o.optBoolean("autoExtracted")
+                    autoExtracted = o.optBoolean("autoExtracted"),
+                    blockerReason = o.optString("blockerReason"),
+                    blockerOpenerLabel = o.optString("blockerOpenerLabel"),
+                    blockerSinceEpochMs = o.optLong("blockerSince"),
+                    workaroundText = o.optString("workaroundText"),
+                    forwardedInfoText = o.optString("forwardedInfoText"),
+                    escalationDueEpochMs = o.optLong("escalationDue"),
+                    escalated = o.optBoolean("escalated")
                 )
             }
         } ?: emptyList()
@@ -2159,7 +2221,18 @@ object TeamWorkspaceCodec {
             digestEntries = root.optJSONArray("digestEntries")?.let { array -> List(array.length()) { i -> val o=array.getJSONObject(i)
                 DigestEntry(o.optString("id").ifBlank{UUID.randomUUID().toString()},o.optString("groupId"),o.optString("kind"),
                 o.optString("title"),o.optString("body"),o.optLong("at"),o.optString("dedupeKey")) } } ?: emptyList(),
-            lastDigestAtEpochMs = root.optLong("lastDigestAt")
+            lastDigestAtEpochMs = root.optLong("lastDigestAt"),
+            importedSkills = root.optJSONArray("importedSkills")?.let { array ->
+                List(array.length()) { SkillCodec.decode(array.getJSONObject(it)) }
+            } ?: emptyList(),
+            networkLinks = root.optJSONArray("networkLinks")?.let { array ->
+                List(array.length()) { NetworkCodec.decode(array.getJSONObject(it)) }
+            } ?: emptyList(),
+            networkOptInGroups = root.optJSONArray("networkOptInGroups")
+                ?.let { array ->
+                    List(array.length()) { array.optString(it) }
+                        .filter { it.isNotBlank() }
+                } ?: emptyList()
         )
     }
 }

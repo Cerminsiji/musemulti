@@ -67,6 +67,9 @@ import com.museai.container.TeamTaskStatus
 import com.museai.container.TeamWorkspaceStore
 import com.museai.container.HeldWake
 import com.museai.container.OutboxStatus
+import com.museai.container.MuseNetworkLogic
+import com.museai.container.NetworkLinkStatus
+import com.museai.container.SkillCatalog
 import com.museai.container.Warkop196Logic
 import com.museai.container.WarkopGroup
 import kotlinx.coroutines.Dispatchers
@@ -81,7 +84,7 @@ private enum class TeamTab(val label: String) {
 }
 
 private enum class TeamSettingsTab(val label: String) {
-    CONNECTORS("Rak Konektor"), PERMISSIONS("Izin"),
+    CONNECTORS("Rak Konektor"), SKILLS("Rak Skill"), PERMISSIONS("Izin"),
     FILES("File"), DECISIONS("Keputusan"),
     NOTIFICATIONS("Notifikasi")
 }
@@ -210,6 +213,7 @@ fun TeamWorkspacePage(
                                 store, memberAccounts, actingAccountId,
                                 actingLabel, ::toast
                             )
+                            TeamSettingsTab.SKILLS -> SkillsTab(store, ::toast)
                             TeamSettingsTab.PERMISSIONS -> PermissionsTab(
                                 store, memberAccounts, actingLabel, ::toast
                             )
@@ -651,6 +655,200 @@ private fun Warkop196Section(
 
 
 @Composable
+private fun MuseNetworkSection(
+    store: TeamWorkspaceStore,
+    activeGroupId: String,
+    memberAccounts: List<MuseAccount>,
+    accountLabels: Map<String, String>,
+    toast: (String) -> Unit
+) {
+    val state = store.state
+    val clipboard = LocalClipboardManager.current
+    val optIn = activeGroupId in state.networkOptInGroups
+    val links = state.networkLinks.filter { it.groupId == activeGroupId }
+    val blockers = state.tasks.filter {
+        it.groupId == activeGroupId &&
+            it.status == TeamTaskStatus.BLOCKER
+    }
+    var receiptText by remember { mutableStateOf("") }
+    Card {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "Muse Network antar anggota grup",
+                    fontWeight = FontWeight.Bold, fontSize = 13.sp,
+                    color = MuseColors.TextPrimary
+                )
+                Text(
+                    "Antisipasi blocker: diskusi antar Muse grup aktif. " +
+                        "Aplikasi tidak bisa membuat koneksi otomatis; " +
+                        "persetujuan tetap di pemilik akun. Status di " +
+                        "sini jujur, terhubung hanya bila dikonfirmasi manual.",
+                    fontSize = 11.sp, color = MuseColors.TextSecondary
+                )
+            }
+            Switch(
+                checked = optIn,
+                onCheckedChange = { enabled ->
+                    store.mutate { current ->
+                        var next = MuseNetworkLogic.setOptIn(
+                            current, activeGroupId, enabled
+                        )
+                        if (enabled) {
+                            next = MuseNetworkLogic.ensurePairCards(
+                                next, activeGroupId,
+                                memberAccounts.map { it.id to it.label }
+                            )
+                        }
+                        next
+                    }
+                    toast(
+                        if (enabled) {
+                            "Muse Network grup ini opt-in; kartu pasangan disiapkan"
+                        } else {
+                            "Muse Network grup ini dimatikan"
+                        }
+                    )
+                }
+            )
+        }
+        Text(
+            MuseNetworkLogic.CONNECTION_CHECKLIST,
+            fontSize = 10.sp, color = MuseColors.TextMuted
+        )
+        if (!optIn) return@Card
+        if (links.isEmpty()) {
+            SmallButton("Siapkan kartu pasangan") {
+                store.mutate {
+                    MuseNetworkLogic.ensurePairCards(
+                        it, activeGroupId,
+                        memberAccounts.map { a -> a.id to a.label }
+                    )
+                }
+            }
+        }
+        links.forEach { link ->
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "${link.accountALabel} ↔ ${link.accountBLabel}",
+                    fontWeight = FontWeight.Bold, fontSize = 12.sp,
+                    color = MuseColors.TextPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                StatusPill(
+                    link.status.label,
+                    ok = link.status ==
+                        NetworkLinkStatus.CONNECTED_CONFIRMED
+                )
+            }
+            if (link.lastReceiptText.isNotBlank()) {
+                Text(
+                    "Receipt diskusi: ${link.lastReceiptText}",
+                    fontSize = 11.sp, color = MuseColors.TextSecondary
+                )
+            }
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                SmallButton("Siapkan undangan") {
+                    clipboard.setText(
+                        AnnotatedString(
+                            MuseNetworkLogic.invitationText(link, "grup ini")
+                        )
+                    )
+                    store.mutate {
+                        MuseNetworkLogic.setLinkStatus(
+                            it, link.id,
+                            NetworkLinkStatus.INVITE_PREPARED
+                        )
+                    }
+                    toast("Teks undangan tersalin; kirim lewat Muse Network")
+                }
+                SmallButton("Menunggu persetujuan") {
+                    store.mutate {
+                        MuseNetworkLogic.setLinkStatus(
+                            it, link.id,
+                            NetworkLinkStatus.WAITING_APPROVAL
+                        )
+                    }
+                }
+                SmallButton("Tarik (withdrawal)") {
+                    store.mutate {
+                        MuseNetworkLogic.setLinkStatus(
+                            it, link.id, NetworkLinkStatus.WITHDRAWN
+                        )
+                    }
+                    toast("Koneksi ditandai ditarik; paket lama tidak dipakai lagi")
+                }
+                SmallButton("Konfirmasi terhubung") {
+                    store.mutate {
+                        MuseNetworkLogic.setLinkStatus(
+                            it, link.id,
+                            NetworkLinkStatus.CONNECTED_CONFIRMED
+                        )
+                    }
+                    toast("Ditandai terhubung berdasarkan konfirmasi manual")
+                }
+            }
+            blockers.forEach { task ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "⛔ ${task.title}",
+                        fontSize = 11.sp, color = MuseColors.TextPrimary,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                    SmallButton("Paket diskusi blocker") {
+                        clipboard.setText(
+                            AnnotatedString(
+                                MuseNetworkLogic.blockerPacket(
+                                    store.state, task, accountLabels
+                                )
+                            )
+                        )
+                        toast(
+                            "Paket diskusi blocker tersalin untuk " +
+                                "Muse Network"
+                        )
+                    }
+                }
+            }
+        }
+        if (links.isNotEmpty() && blockers.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            OutlinedTextField(
+                value = receiptText,
+                onValueChange = { receiptText = it },
+                label = {
+                    Text("Hasil diskusi / keputusan dari Muse Network")
+                },
+                modifier = Modifier.fillMaxWidth(), singleLine = false
+            )
+            SmallButton("Catat receipt + jadikan keputusan aktif") {
+                val link = links.first()
+                val task = blockers.first()
+                if (receiptText.isBlank()) {
+                    toast("Isi hasil diskusi dulu")
+                } else {
+                    store.mutate {
+                        MuseNetworkLogic.recordDiscussionReceipt(
+                            it, link.id, task, receiptText,
+                            decisionTitle = receiptText.lineSequence()
+                                .firstOrNull()?.take(90) ?: ""
+                        )
+                    }
+                    receiptText = ""
+                    toast("Receipt tercatat; keputusan aktif diperbarui")
+                }
+            }
+        }
+    }
+}
+
+
+@Composable
 private fun SourceUpdatesSection(
     store: TeamWorkspaceStore,
     activeGroupId: String
@@ -994,6 +1192,11 @@ private fun TasksTab(
             )
         }
         item {
+            MuseNetworkSection(
+                store, activeGroupId, accounts, accountLabels, toast
+            )
+        }
+        item {
             RoleCardsSection(
                 store, accounts, actingAccountId, actingLabel, toast,
                 activeGroupId, warmAccountIds, recoveryStatuses
@@ -1009,8 +1212,10 @@ private fun TasksTab(
                 color = MuseColors.TextPrimary
             )
             Text(
-                "Antre → Berjalan → Review → Selesai. Blocker jalur " +
-                    "samping yang harus dibereskan pemilik tahap.",
+                "Antre → Pending → Dikerjakan → Review → Selesai. " +
+                    "Blocker jalur peringatan yang tetap mengalir: " +
+                    "pemilik wajib mengerjakan workaround, meneruskan " +
+                    "info, lalu handoff — bukan jalan buntu.",
                 fontSize = 11.sp, color = MuseColors.TextSecondary
             )
         }
@@ -1025,9 +1230,9 @@ private fun TasksTab(
             // Diagram vertikal: rel tahap di kiri, kartu tugas di
             // tahapnya. Terbaca di layar kecil tanpa kolom sempit.
             listOf(
-                TeamTaskStatus.QUEUE, TeamTaskStatus.RUNNING,
-                TeamTaskStatus.REVIEW, TeamTaskStatus.BLOCKER,
-                TeamTaskStatus.DONE
+                TeamTaskStatus.QUEUE, TeamTaskStatus.PENDING,
+                TeamTaskStatus.RUNNING, TeamTaskStatus.REVIEW,
+                TeamTaskStatus.BLOCKER, TeamTaskStatus.DONE
             ).forEach { stage ->
                 val stageTasks = tasks.filter { it.status == stage }
                 item(key = "stage_${stage.name}") {
@@ -1088,7 +1293,7 @@ private fun TasksTab(
                         if (stage != TeamTaskStatus.DONE) {
                             Text(
                                 if (stage == TeamTaskStatus.BLOCKER) {
-                                    "↩ kembali ke tahap asal"
+                                    "↪ workaround → info diteruskan → handoff"
                                 } else {
                                     "↓"
                                 },
@@ -1139,6 +1344,29 @@ private fun TasksTab(
                             "",
                         fontSize = 11.sp, color = MuseColors.TextSecondary
                     )
+                    if (task.status == TeamTaskStatus.BLOCKER) {
+                        Text(
+                            "⛔ Penghambat: " +
+                                task.blockerReason.ifBlank {
+                                    task.evidenceText.ifBlank { "-" }
+                                } +
+                                "\nPembuka: " +
+                                task.blockerOpenerLabel.ifBlank { "Fatih (pemilik)" } +
+                                " • sejak ${fmtDate(task.blockerSinceEpochMs)}" +
+                                "\nTetap dikerjakan/workaround: " +
+                                task.workaroundText.ifBlank {
+                                    "belum dicatat — pemilik wajib isi"
+                                } +
+                                "\nInfo diteruskan: " +
+                                task.forwardedInfoText.ifBlank {
+                                    "belum — wajib diteruskan"
+                                } +
+                                "\nEskalasi: ${fmtDate(task.escalationDueEpochMs)}" +
+                                if (task.escalated) " • SUDAH DIESKALASI" else "",
+                            fontSize = 11.sp,
+                            color = MuseColors.StatusDangerText
+                        )
+                    }
                     if (task.description.isNotBlank()) {
                         Text(
                             task.description, fontSize = 12.sp,
@@ -2217,6 +2445,182 @@ private fun PermissionRow(
 }
 
 // ---------------- Notifikasi ----------------
+
+@Composable
+private fun SkillsTab(store: TeamWorkspaceStore, toast: (String) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+    var query by remember { mutableStateOf("") }
+    var category by remember { mutableStateOf("Semua") }
+    val skills = SkillCatalog.registry(store.state)
+    val categories = listOf("Semua") + skills.map { it.category }.distinct()
+    val shown = skills.filter { skill ->
+        (category == "Semua" || skill.category == category) &&
+            (query.isBlank() ||
+                skill.name.contains(query, ignoreCase = true) ||
+                skill.provider.contains(query, ignoreCase = true) ||
+                skill.usefulness.contains(query, ignoreCase = true))
+    }
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val raw = context.contentResolver.openInputStream(uri)
+                        ?.bufferedReader()?.readText()
+                        ?: error("Manifest tidak terbaca")
+                    store.mutate { SkillCatalog.importManifest(it, raw) }
+                }
+            }
+            toast(
+                result.fold(
+                    { "Manifest skill terimpor (status belum terverifikasi)" },
+                    { "Impor manifest gagal: ${it.message}" }
+                )
+            )
+        }
+    }
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(
+                            SkillCatalog.exportManifest(store.state)
+                                .toByteArray(Charsets.UTF_8)
+                        )
+                    } ?: error("Tidak bisa menulis manifest")
+                }
+            }
+            toast(
+                result.fold(
+                    { "Manifest skill tersimpan" },
+                    { "Ekspor manifest gagal: ${it.message}" }
+                )
+            )
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            "Katalog skill Muse terverifikasi dari GitHub dan penyedia " +
+                "lain. Kartu di sini bukan berarti skill terpasang; " +
+                "pemasangan dilakukan di Muse, bukan otomatis di HP.",
+            fontSize = 11.sp, color = MuseColors.TextSecondary
+        )
+        OutlinedTextField(
+            value = query, onValueChange = { query = it },
+            label = { Text("Cari skill") },
+            modifier = Modifier.fillMaxWidth(), singleLine = true
+        )
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            categories.forEach { item ->
+                Chip(item, category == item) { category = item }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SmallButton("Impor manifest") {
+                importLauncher.launch(arrayOf("application/json", "*/*"))
+            }
+            SmallButton("Ekspor manifest") {
+                exportLauncher.launch("warkop-skill-manifest.json")
+            }
+            SmallButton("Salin manifest") {
+                clipboard.setText(
+                    AnnotatedString(SkillCatalog.exportManifest(store.state))
+                )
+                toast("Manifest skill tersalin")
+            }
+        }
+        LazyColumn(
+            Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (shown.isEmpty()) {
+                item {
+                    Text(
+                        "Belum ada skill pada kategori/pencarian ini.",
+                        fontSize = 12.sp, color = MuseColors.TextSecondary
+                    )
+                }
+            }
+            items(shown, key = { it.id }) { skill ->
+                Card {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                skill.name, fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                color = MuseColors.TextPrimary
+                            )
+                            Text(
+                                "${skill.provider} • ${skill.category} • " +
+                                    skill.license,
+                                fontSize = 11.sp,
+                                color = MuseColors.TextSecondary
+                            )
+                        }
+                        StatusPill(skill.status.label)
+                    }
+                    if (skill.usefulness.isNotBlank()) {
+                        Text(
+                            skill.usefulness, fontSize = 11.sp,
+                            color = MuseColors.TextPrimary
+                        )
+                    }
+                    if (skill.installMethod.isNotBlank()) {
+                        Text(
+                            "Pasang: ${skill.installMethod}",
+                            fontSize = 11.sp,
+                            color = MuseColors.TextSecondary
+                        )
+                    }
+                    if (skill.dataCategories.isNotEmpty()) {
+                        Text(
+                            "Data tim: " + skill.dataCategories
+                                .joinToString(", ") { it.label },
+                            fontSize = 11.sp,
+                            color = MuseColors.TextSecondary
+                        )
+                    }
+                    if (skill.risk.isNotBlank()) {
+                        Text(
+                            "Risiko: ${skill.risk}", fontSize = 11.sp,
+                            color = MuseColors.StatusDangerText
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SmallButton("Buka repo resmi") {
+                            val opened = runCatching {
+                                context.startActivity(
+                                    android.content.Intent(
+                                        android.content.Intent.ACTION_VIEW,
+                                        Uri.parse(skill.repoUrl)
+                                    )
+                                )
+                                true
+                            }.getOrDefault(false)
+                            if (!opened) toast("Repo tidak bisa dibuka")
+                        }
+                        SmallButton("Salin link") {
+                            clipboard.setText(AnnotatedString(skill.repoUrl))
+                            toast("Link repo tersalin")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 
 @Composable
 private fun NotificationsTab(store: TeamWorkspaceStore) {

@@ -122,7 +122,7 @@ class TeamWorkspaceStore(private val context: Context) {
     fun mutate(transform: (TeamWorkspaceState) -> TeamWorkspaceState) {
         synchronized(lock) {
             val beforeIds = state.notifications.map { it.id }.toSet()
-            val next = transform(state)
+            val next = Warkop196Logic.escalateOverdueBlockers(transform(state))
             state = next
             runCatching { persistLocked(next) }
                 .onFailure { statusMessage = "Gagal menyimpan workspace: ${it.message}" }

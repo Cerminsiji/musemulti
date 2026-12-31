@@ -58,11 +58,28 @@ object BoardAutoFill {
         val dueAtEpochMs: Long = 0L,
         val evidenceText: String = "",
         val evidenceFileId: String = "",
-        val conflictReason: String = ""
+        val conflictReason: String = "",
+        val workaroundText: String = "",
+        val forwardedText: String = "",
+        val openerLabel: String = ""
     )
 
     fun ingest(state: TeamWorkspaceState, input: IngestInput): TeamWorkspaceState {
         if (input.groupId.isBlank() || input.messageKey.isBlank()) return state
+        // Outside-group accounts never update this group's board.
+        if (!input.isOwner && input.members.isNotEmpty() &&
+            input.members.none { it.accountId == input.senderAccountId }
+        ) {
+            return state.copy(
+                audit = state.audit + TeamHistoryEntry(
+                    input.atEpochMs, input.senderLabel,
+                    "Update papan ditolak: bukan anggota grup aktif",
+                    input.text.take(160)
+                ),
+                processedMessageKeys = (state.processedMessageKeys +
+                    input.messageKey).distinct().takeLast(1000)
+            )
+        }
         if (input.messageKey in state.processedMessageKeys) return state
         var next = TeamLogic.migrateLegacyBoard(state, input.groupId, input.atEpochMs)
         next = TeamLogic.ensureGroupRoleCards(
@@ -114,6 +131,25 @@ object BoardAutoFill {
             // task warns via the confirmation queue, never silently
             // duplicates and never hard-blocks.
             var effective = extraction
+            // Each Muse edits only its own section (owner exempt).
+            if (!input.isOwner && extraction.kind in setOf(
+                    "TASK", "STATUS", "BLOCKER", "WORKAROUND", "FORWARDED",
+                    "UNBLOCKED", "FILE"
+                ) && extraction.conflictReason.isBlank()
+            ) {
+                val targetTask = resolveTask(next, input, extraction)
+                if (targetTask != null &&
+                    targetTask.ownerAccountId.isNotBlank() &&
+                    targetTask.ownerAccountId != input.senderAccountId &&
+                    targetTask.handoffToAccountId != input.senderAccountId
+                ) {
+                    effective = extraction.copy(
+                        conflictReason = "Tugas ini bagian Muse lain " +
+                            "(${targetTask.ownerAccountId}); update perlu " +
+                            "handoff/konfirmasi pemilik"
+                    )
+                }
+            }
             if (extraction.kind in setOf("TASK", "STATUS", "BLOCKER") &&
                 extraction.conflictReason.isBlank() &&
                 resolveTask(next, input, extraction) == null
@@ -311,6 +347,50 @@ object BoardAutoFill {
             return result
         }
 
+        // Blocker resolved / workaround / forwarded info (1.9.7 flow).
+        val flowKind = when {
+            listOf(
+                "blocker selesai", "blocker teratasi", "hambatan selesai",
+                "hambatan teratasi", "sudah tidak terhambat",
+                "tidak lagi terhambat", "blocker beres"
+            ).any { lower.contains(it) } -> "UNBLOCKED"
+            listOf(
+                "workaround", "alternatifnya", "jalan lain",
+                "sementara pakai", "sementara gunakan", "fallback"
+            ).any { lower.contains(it) } -> "WORKAROUND"
+            listOf(
+                "info diteruskan", "informasi diteruskan",
+                "sudah diteruskan ke", "sudah info ke",
+                "kabar diteruskan", "sudah kuteruskan",
+                "sudah saya teruskan"
+            ).any { lower.contains(it) } -> "FORWARDED"
+            else -> ""
+        }
+        if (flowKind.isNotBlank()) {
+            val task = matchingTask(state, input.groupId, clause)
+                ?: senderActiveTask(state, input)
+            result += Extraction(
+                kind = flowKind,
+                title = when (flowKind) {
+                    "UNBLOCKED" -> "Blocker selesai: ${task?.title ?: clause.take(60)}"
+                    "WORKAROUND" -> "Workaround: ${clause.take(70)}"
+                    else -> "Info diteruskan: ${clause.take(70)}"
+                },
+                detail = clause,
+                confidence = 90 - hedgePenalty,
+                taskId = task?.id ?: "",
+                taskTitle = task?.title ?: "",
+                ownerAccountId = task?.ownerAccountId
+                    ?: input.senderAccountId,
+                status = if (flowKind == "UNBLOCKED") {
+                    TeamTaskStatus.RUNNING
+                } else task?.status,
+                workaroundText = if (flowKind == "WORKAROUND") clause else "",
+                forwardedText = if (flowKind == "FORWARDED") clause else ""
+            )
+            return result
+        }
+
         // Blocker.
         if (listOf("blocker", "terhambat", "kendala", "mentok", "tertahan")
                 .any { lower.contains(it) }
@@ -338,7 +418,10 @@ object BoardAutoFill {
                     ?: task?.ownerAccountId
                     ?: input.senderAccountId,
                 status = TeamTaskStatus.BLOCKER,
-                evidenceText = reason
+                evidenceText = reason,
+                openerLabel = member?.takeIf {
+                    it.accountId != input.senderAccountId
+                }?.label ?: "Fatih (pemilik)"
             )
             return result
         }
@@ -539,13 +622,16 @@ object BoardAutoFill {
                     .trim().trim(',', ' ')
             }
             lower.contains("masuk review") || lower.contains("siap review") ||
+                lower.contains("status review") ||
                 lower.contains("butuh review") || lower.contains("minta review") -> {
                 status = TeamTaskStatus.REVIEW
                 subject = clause
                     .replace(Regex("(?i)(masuk|siap|butuh|minta)\\s+review.*$"), "")
                     .trim().trim(',', ' ')
             }
-            lower.contains("sedang dikerjakan") || lower.contains("lagi dikerjakan") ||
+            lower.contains("status dikerjakan") ||
+                lower.contains("status berjalan") ||
+                lower.contains("sedang dikerjakan") || lower.contains("lagi dikerjakan") ||
                 lower.contains("sedang mengerjakan") || lower.contains("lagi mengerjakan") ||
                 lower.contains("mulai kerjakan") || lower.contains("mulai mengerjakan") -> {
                 status = TeamTaskStatus.RUNNING
@@ -556,7 +642,14 @@ object BoardAutoFill {
                     .replace(Regex("(?i)mulai\\s+(kerjakan|mengerjakan)\\s*"), "")
                     .trim().trim(',', ' ')
             }
+            lower.contains("pending") -> {
+                status = TeamTaskStatus.PENDING
+                subject = clause
+                    .replace(Regex("(?i)(status\\s*)?pending.*$"), "")
+                    .trim().trim(',', ' ')
+            }
             lower.contains("masuk antre") || lower.contains("antre dulu") ||
+                lower.contains("status antre") ||
                 lower.contains("menunggu giliran") -> {
                 status = TeamTaskStatus.QUEUE
                 subject = clause
@@ -738,7 +831,85 @@ object BoardAutoFill {
                 taskTitle = task?.title ?: capitalize(update.blocker.take(80)),
                 ownerAccountId = input.senderAccountId,
                 status = TeamTaskStatus.BLOCKER,
-                evidenceText = update.blocker
+                evidenceText = update.blocker,
+                workaroundText = update.workaround,
+                forwardedText = update.forwarded,
+                openerLabel = update.opener.ifBlank { "Fatih (pemilik)" }
+            )
+        }
+        // Structured status for every stage (antre..selesai).
+        val structuredStatus = when (update.statusText.lowercase(Locale.ROOT).trim()) {
+            "antre", "queue" -> TeamTaskStatus.QUEUE
+            "pending" -> TeamTaskStatus.PENDING
+            "dikerjakan", "berjalan", "running", "proses" ->
+                TeamTaskStatus.RUNNING
+            "blocker", "terhambat" -> TeamTaskStatus.BLOCKER
+            "review" -> TeamTaskStatus.REVIEW
+            "selesai", "done", "beres" -> TeamTaskStatus.DONE
+            else -> null
+        }
+        if (structuredStatus != null &&
+            structuredStatus != TeamTaskStatus.BLOCKER
+        ) {
+            val task = (if (update.taskTitle.isNotBlank()) {
+                matchingTask(state, input.groupId, update.taskTitle)
+            } else null) ?: senderActiveTask(state, input)
+            result += Extraction(
+                kind = "STATUS",
+                title = "${task?.title ?: update.taskTitle.ifBlank { "Tugas" }}: " +
+                    structuredStatus.label,
+                detail = "UPDATE PAPAN",
+                confidence = 95,
+                taskId = task?.id ?: "",
+                taskTitle = task?.title ?: update.taskTitle,
+                ownerAccountId = task?.ownerAccountId
+                    ?: input.senderAccountId,
+                status = structuredStatus,
+                evidenceText = update.result,
+                workaroundText = update.workaround,
+                forwardedText = update.forwarded
+            )
+        } else if (update.workaround.isNotBlank() ||
+            update.forwarded.isNotBlank()
+        ) {
+            val task = senderActiveTask(state, input)
+            result += Extraction(
+                kind = if (update.workaround.isNotBlank()) {
+                    "WORKAROUND"
+                } else "FORWARDED",
+                title = "Update blocker ${input.senderLabel}",
+                detail = listOf(update.workaround, update.forwarded)
+                    .filter { it.isNotBlank() }.joinToString(" | "),
+                confidence = 95,
+                taskId = task?.id ?: "",
+                taskTitle = task?.title ?: update.taskTitle,
+                ownerAccountId = task?.ownerAccountId
+                    ?: input.senderAccountId,
+                status = task?.status,
+                workaroundText = update.workaround,
+                forwardedText = update.forwarded
+            )
+        }
+        if (update.decision.isNotBlank()) {
+            result += Extraction(
+                kind = "DECISION",
+                title = "Keputusan: ${update.decision.take(80)}",
+                detail = "UPDATE PAPAN",
+                confidence = 95,
+                decisionTitle = capitalize(update.decision.take(100)),
+                decisionBody = update.decision
+            )
+        }
+        if (update.file.isNotBlank()) {
+            val task = senderActiveTask(state, input)
+            result += Extraction(
+                kind = "FILE",
+                title = "Bukti file: ${update.file.take(70)}",
+                detail = "UPDATE PAPAN",
+                confidence = 95,
+                taskId = task?.id ?: "",
+                taskTitle = task?.title ?: update.taskTitle,
+                evidenceText = update.file
             )
         }
         if (update.handoff.isNotBlank()) {
@@ -898,7 +1069,39 @@ object BoardAutoFill {
                     sourceMessageKey = input.messageKey,
                     sourceLabel = sourceLabel,
                     sourceConfidence = extraction.confidence,
-                    autoExtracted = true
+                    autoExtracted = true,
+                    blockerReason = when (extraction.kind) {
+                        "BLOCKER" -> extraction.evidenceText
+                            .ifBlank { extraction.detail }
+                        "UNBLOCKED" -> ""
+                        else -> existing?.blockerReason ?: ""
+                    },
+                    blockerOpenerLabel = when (extraction.kind) {
+                        "BLOCKER" -> extraction.openerLabel
+                            .ifBlank { "Fatih (pemilik)" }
+                        "UNBLOCKED" -> ""
+                        else -> existing?.blockerOpenerLabel ?: ""
+                    },
+                    blockerSinceEpochMs = when {
+                        extraction.kind == "UNBLOCKED" -> 0L
+                        extraction.kind == "BLOCKER" &&
+                            (existing?.blockerSinceEpochMs ?: 0L) == 0L -> now
+                        else -> existing?.blockerSinceEpochMs ?: 0L
+                    },
+                    workaroundText = extraction.workaroundText
+                        .ifBlank { existing?.workaroundText ?: "" },
+                    forwardedInfoText = extraction.forwardedText
+                        .ifBlank { existing?.forwardedInfoText ?: "" },
+                    escalationDueEpochMs = when {
+                        extraction.kind == "UNBLOCKED" -> 0L
+                        extraction.kind == "BLOCKER" &&
+                            (existing?.escalationDueEpochMs ?: 0L) == 0L ->
+                            now + Warkop196Logic.BLOCKER_ESCALATION_MS
+                        else -> existing?.escalationDueEpochMs ?: 0L
+                    },
+                    escalated = if (extraction.kind == "UNBLOCKED") {
+                        false
+                    } else existing?.escalated ?: false
                 )
                 // Dedup: identical re-extraction of the same state is a no-op.
                 val unchanged = existing != null &&

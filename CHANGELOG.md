@@ -1,5 +1,14 @@
 # Change log
 
+## 1.9.7
+
+- Rak Skill baru di Pengaturan Tim: katalog skill Muse dari GitHub dan penyedia lain dengan penyedia, repo resmi, lisensi, kategori, kegunaan, status jujur, cara pasang, izin data tim, dan risiko.
+- Kartu katalog bukan berarti skill terpasang; tidak ada kode pihak ketiga yang diinstal atau dijalankan otomatis di HP.
+- Impor dan ekspor manifest skill JSON tervalidasi, HTTPS wajib, field kredensial ditolak, skill impor berstatus belum terverifikasi.
+- Blocker bukan jalan buntu: papan menampilkan penghambat, pembuka, sejak kapan, workaround yang tetap dikerjakan, info yang diteruskan, dan batas eskalasi otomatis.
+- Kesiapan Muse Network antar anggota grup aktif (opt-in per grup): kartu status per pasangan, undangan disiapkan, paket diskusi blocker otomatis, receipt dan keputusan hasil diskusi kembali ke papan; koneksi tidak diklaim otomatis karena persetujuan tetap di pemilik akun.
+- Semua akun anggota grup aktif wajib memperbarui bagian papannya (antre, pending, dikerjakan, blocker, review, selesai, handoff, file, bukti, keputusan, workaround) lewat update terstruktur atau bahasa natural; luar grup tidak bisa mengubah papan.
+
 ## 1.9.6
 
 - Pesan grup dan handoff tersimpan dulu di outbox lokal dengan ID unik dan receipt penerimaan, jadi tidak hilang saat aplikasi tertutup atau WebView blank dan retry tidak mengirim dobel.
