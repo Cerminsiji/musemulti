@@ -88,12 +88,34 @@ fun WebViewWorkspaceScreen(
         showBlankOverlay = false
         pageError = null
         delay(1_200L)
-        val webView = currentWebView
-        if (webView != null && (webView.url.isNullOrBlank() || webView.url == "about:blank")) {
+        val webView = currentWebView ?: return@LaunchedEffect
+        if (webView.url.isNullOrBlank() || webView.url == "about:blank") {
             showBlankOverlay = true
             webView.loadUrl(
                 com.museai.container.MuseWebViewManager.resolveInitialUrl(webView.context, activeAccount)
             )
+            return@LaunchedEffect
+        }
+        // Halaman bisa ber-URL valid tapi permukaan renderer kosong
+        // (WebView tidur/terlepas/renderer mati). Probe isi DOM: bila
+        // tidak ada teks berarti dan tidak ada composer, tampilkan
+        // overlay pemulihan + muat ulang sekali, jangan blank diam.
+        delay(2_800L)
+        val probeTarget = currentWebView ?: return@LaunchedEffect
+        if (pageError != null) return@LaunchedEffect
+        probeTarget.evaluateJavascript(
+            "(function(){try{var t=(document.body&&document.body.innerText||'')" +
+                ".replace(/\\s+/g,'').length;" +
+                "var c=document.querySelector('textarea,[contenteditable=\"true\"]')?1:0;" +
+                "return t+':'+c;}catch(e){return '0:0';}})()"
+        ) { result ->
+            val clean = result?.trim('"').orEmpty()
+            val textLen = clean.substringBefore(':').toIntOrNull() ?: 0
+            val hasComposer = clean.substringAfter(':', "0") == "1"
+            if (textLen < 20 && !hasComposer && pageError == null) {
+                showBlankOverlay = true
+                probeTarget.reload()
+            }
         }
     }
     var switcherMenuExpanded by remember(activeAccount.id) { mutableStateOf(false) }
@@ -493,8 +515,6 @@ fun WebViewWorkspaceScreen(
                         webView.visibility = android.view.View.VISIBLE
                         webView.alpha = 1f
                         webView.post {
-                            webView.resumeTimers()
-                            webView.onResume()
                             webView.requestLayout()
                             webView.invalidate()
                         }

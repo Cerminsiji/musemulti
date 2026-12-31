@@ -74,7 +74,7 @@ import java.util.Date
 import java.util.Locale
 
 private enum class TeamTab(val label: String) {
-    BOARD("Papan"), SETTINGS("Pengaturan Tim")
+    BOARD("Papan Kerja"), SETTINGS("Pengaturan Tim")
 }
 
 private enum class TeamSettingsTab(val label: String) {
@@ -138,7 +138,7 @@ fun TeamWorkspacePage(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    "Satu Meja • $activeGroupName",
+                    "Papan Kerja • $activeGroupName",
                     style = MaterialTheme.typography.titleLarge.copy(
                         fontSize = 19.sp, fontWeight = FontWeight.Bold
                     ),
@@ -155,7 +155,7 @@ fun TeamWorkspacePage(
                     fontSize = 11.sp, color = MuseColors.TextSecondary
                 )
             }
-            Chip("Papan", tab == TeamTab.BOARD) { tab = TeamTab.BOARD }
+            Chip("Diagram", tab == TeamTab.BOARD) { tab = TeamTab.BOARD }
             Spacer(Modifier.size(6.dp))
             Chip("Pengaturan Tim", tab == TeamTab.SETTINGS) {
                 tab = TeamTab.SETTINGS
@@ -607,7 +607,82 @@ private fun TasksTab(
 
     val tasks = state.tasks.filter { it.groupId == activeGroupId }
 
+    val unreadNotifs = state.notifications.filter {
+        !it.read && (it.groupId.isBlank() || it.groupId == activeGroupId)
+    }
+    val blockerTasks = tasks.filter { it.status == TeamTaskStatus.BLOCKER }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (unreadNotifs.isNotEmpty() || blockerTasks.isNotEmpty()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (blockerTasks.isNotEmpty()) {
+                        MuseColors.StatusDangerBg
+                    } else {
+                        MuseColors.StatusInfoBg
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (blockerTasks.isNotEmpty()) {
+                            MuseColors.StatusDanger
+                        } else {
+                            MuseColors.AccentBorder
+                        }
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        Modifier.padding(11.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "Perlu perhatian",
+                                fontWeight = FontWeight.Bold, fontSize = 13.sp,
+                                color = MuseColors.TextPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (blockerTasks.isNotEmpty()) {
+                                StatusPill("${blockerTasks.size} blocker", danger = true)
+                            }
+                            if (unreadNotifs.isNotEmpty()) {
+                                Spacer(Modifier.size(5.dp))
+                                StatusPill("${unreadNotifs.size} notifikasi")
+                            }
+                        }
+                        blockerTasks.take(3).forEach { task ->
+                            Text(
+                                "⛔ ${task.title} • pemilik " +
+                                    (accountLabels[task.ownerAccountId]
+                                        ?: task.ownerAccountId.ifBlank { "-" }),
+                                fontSize = 11.sp,
+                                color = MuseColors.StatusDangerText,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        unreadNotifs.take(3).forEach { notif ->
+                            Text(
+                                "🔔 ${notif.title}" +
+                                    if (notif.body.isNotBlank()) {
+                                        ": ${notif.body}"
+                                    } else {
+                                        ""
+                                    },
+                                fontSize = 11.sp, color = MuseColors.TextPrimary,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (unreadNotifs.isNotEmpty()) {
+                            SmallButton("Tandai notifikasi dibaca") {
+                                store.mutate {
+                                    TeamLogic.markNotificationsRead(it)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         item {
             ConfirmationQueueSection(store, activeGroupId, actingLabel, toast)
         }
@@ -622,9 +697,14 @@ private fun TasksTab(
         }
         item {
             Text(
-                "Tugas / workflow",
+                "Diagram workflow",
                 fontWeight = FontWeight.Bold, fontSize = 15.sp,
                 color = MuseColors.TextPrimary
+            )
+            Text(
+                "Antre → Berjalan → Review → Selesai. Blocker jalur " +
+                    "samping yang harus dibereskan pemilik tahap.",
+                fontSize = 11.sp, color = MuseColors.TextSecondary
             )
         }
             if (tasks.isEmpty()) {
@@ -635,7 +715,92 @@ private fun TasksTab(
                     )
                 }
             }
-            items(tasks, key = { it.id }) { task ->
+            // Diagram vertikal: rel tahap di kiri, kartu tugas di
+            // tahapnya. Terbaca di layar kecil tanpa kolom sempit.
+            listOf(
+                TeamTaskStatus.QUEUE, TeamTaskStatus.RUNNING,
+                TeamTaskStatus.REVIEW, TeamTaskStatus.BLOCKER,
+                TeamTaskStatus.DONE
+            ).forEach { stage ->
+                val stageTasks = tasks.filter { it.status == stage }
+                item(key = "stage_${stage.name}") {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        modifier = Modifier.padding(top = 4.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = when (stage) {
+                                TeamTaskStatus.BLOCKER ->
+                                    MuseColors.StatusDanger
+                                TeamTaskStatus.DONE ->
+                                    MuseColors.StatusLive
+                                TeamTaskStatus.RUNNING -> MuseColors.Accent
+                                else -> MuseColors.SurfaceSoft
+                            },
+                            border = BorderStroke(
+                                1.dp, MuseColors.BorderSubtle
+                            )
+                        ) {
+                            Box(
+                                Modifier.size(24.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    when (stage) {
+                                        TeamTaskStatus.QUEUE -> "○"
+                                        TeamTaskStatus.RUNNING -> "●"
+                                        TeamTaskStatus.REVIEW -> "◐"
+                                        TeamTaskStatus.BLOCKER -> "!"
+                                        TeamTaskStatus.DONE -> "✓"
+                                    },
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (
+                                        stage == TeamTaskStatus.QUEUE
+                                    ) {
+                                        MuseColors.TextSecondary
+                                    } else {
+                                        Color.White
+                                    }
+                                )
+                            }
+                        }
+                        Text(
+                            stage.label, fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp, color = MuseColors.TextPrimary
+                        )
+                        StatusPill(
+                            "${stageTasks.size} tugas",
+                            danger = stage == TeamTaskStatus.BLOCKER &&
+                                stageTasks.isNotEmpty(),
+                            ok = stage == TeamTaskStatus.DONE &&
+                                stageTasks.isNotEmpty()
+                        )
+                        if (stage != TeamTaskStatus.DONE) {
+                            Text(
+                                if (stage == TeamTaskStatus.BLOCKER) {
+                                    "↩ kembali ke tahap asal"
+                                } else {
+                                    "↓"
+                                },
+                                fontSize = 11.sp,
+                                color = MuseColors.TextMuted
+                            )
+                        }
+                    }
+                }
+                if (stageTasks.isEmpty()) {
+                    item(key = "stage_empty_${stage.name}") {
+                        Text(
+                            "— kosong —", fontSize = 11.sp,
+                            color = MuseColors.TextMuted,
+                            modifier = Modifier.padding(start = 31.dp)
+                        )
+                    }
+                }
+            items(stageTasks, key = { it.id }) { task ->
                 val lock = TeamLogic.activeLock(state, TeamLogic.taskSurface(task.id))
                 val mine = task.ownerAccountId == actingAccountId ||
                     task.handoffToAccountId == actingAccountId
@@ -720,6 +885,7 @@ private fun TasksTab(
                     }
                 }
             }
+            }
         item { BoardSummarySections(store, activeGroupId) }
         }
     if (editing != null) {
@@ -738,7 +904,7 @@ private fun TasksTab(
                 if (error != null) toast(error)
                 else {
                     store.mutate { next }
-                    toast("Tugas tersimpan di papan Satu Meja.")
+                    toast("Tugas tersimpan di Papan Kerja.")
                 }
                 editing = null
             }
@@ -1136,7 +1302,7 @@ private fun ConnectorsTab(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
-            "Rak Konektor di Satu Meja: semua anggota sama-sama tahu konektor " +
+            "Rak Konektor di Papan Kerja: semua anggota sama-sama tahu konektor " +
                 "apa yang tersedia, pemiliknya, izinnya, statusnya, dan hasil " +
                 "terakhirnya. Katalog pihak ketiga belum berarti akses API: " +
                 "perlu OAuth resmi penyedia oleh pemilik.",
@@ -1517,7 +1683,7 @@ private fun DecisionsTab(
                         )
                     }
                     creating = false
-                    toast("Keputusan baru berlaku di papan Satu Meja.")
+                    toast("Keputusan baru berlaku di Papan Kerja.")
                 }) { Text("Simpan") }
             },
             dismissButton = {

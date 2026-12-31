@@ -94,6 +94,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -455,6 +457,13 @@ private fun AccountsPage(
     onTogglePinAccount: (MuseAccount) -> Unit
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    // Pencarian fleksibel: tertutup jadi pill kecil, terbuka saat diklik
+    // agar daftar akun lebih lega (Material 3 search app bar pattern).
+    var searchExpanded by rememberSaveable { mutableStateOf(false) }
+    val searchFocus = remember { FocusRequester() }
+    LaunchedEffect(searchExpanded) {
+        if (searchExpanded) runCatching { searchFocus.requestFocus() }
+    }
     var accountSortName by rememberSaveable { mutableStateOf(AccountSort.PINNED_FIRST.name) }
     val accountSort = AccountSort.entries.firstOrNull { it.name == accountSortName }
         ?: AccountSort.PINNED_FIRST
@@ -676,6 +685,25 @@ private fun AccountsPage(
                 modifier = Modifier.padding(horizontal = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (!searchExpanded && searchQuery.isBlank()) {
+                    Surface(
+                        onClick = { searchExpanded = true },
+                        shape = CircleShape,
+                        color = MuseColors.SurfaceWhite,
+                        border = BorderStroke(1.dp, MuseColors.BorderSubtle),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.height(38.dp)
+                                .padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.Search, contentDescription = "Cari akun", tint = MuseColors.TextMuted, modifier = Modifier.size(17.dp))
+                            Text("Cari akun", color = MuseColors.TextMuted, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                } else {
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it.take(80) },
@@ -685,9 +713,10 @@ private fun AccountsPage(
                         Icon(Icons.Rounded.Search, contentDescription = null, tint = MuseColors.TextMuted)
                     },
                     trailingIcon = {
-                        if (searchQuery.isNotBlank()) {
-                            TextButton(onClick = { searchQuery = "" }) { Text("Bersihkan") }
-                        }
+                        TextButton(onClick = {
+                            searchQuery = ""
+                            searchExpanded = false
+                        }) { Text("Tutup") }
                     },
                     shape = RoundedCornerShape(18.dp),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -698,8 +727,9 @@ private fun AccountsPage(
                         focusedTextColor = MuseColors.TextPrimary,
                         unfocusedTextColor = MuseColors.TextPrimary
                     ),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().focusRequester(searchFocus)
                 )
+                }
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically

@@ -69,6 +69,7 @@ import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Coffee
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Edit
@@ -182,12 +183,12 @@ internal object RuangNgopiComposerLayout {
 /** Ukuran visual Ruang Ngopi 1.8.3: ringkas, seimbang, target sentuh aman. */
 internal object RuangNgopiUiMetrics {
     const val PAGE_PADDING_DP = 16
-    const val GROUP_CARD_HEIGHT_DP = 52
+    const val GROUP_CARD_HEIGHT_DP = 44
     const val GROUP_AVATAR_DP = 26
-    const val ADD_GROUP_HEIGHT_DP = 52
-    const val MEMBER_CHIP_HEIGHT_DP = 40
-    const val SEARCH_HEIGHT_DP = 48
-    const val TASK_BUTTON_HEIGHT_DP = 38
+    const val ADD_GROUP_HEIGHT_DP = 44
+    const val MEMBER_CHIP_HEIGHT_DP = 32
+    const val SEARCH_HEIGHT_DP = 40
+    const val TASK_BUTTON_HEIGHT_DP = 32
     const val MENTION_CHIP_HEIGHT_DP = 36
     const val COMPOSER_ACTION_DP = 40
     const val COMPOSER_SEND_DP = 42
@@ -242,6 +243,11 @@ internal fun GroupRoomPage(
         showGroupEditorDialog = true
     }
     var messageSearchQuery by rememberSaveable { mutableStateOf("") }
+    var messageSearchExpanded by rememberSaveable { mutableStateOf(false) }
+    val messageSearchFocus = remember { FocusRequester() }
+    LaunchedEffect(messageSearchExpanded) {
+        if (messageSearchExpanded) runCatching { messageSearchFocus.requestFocus() }
+    }
     var roomNameDraft by remember(room.config.safeRoomDisplayName) {
         mutableStateOf(room.config.safeRoomDisplayName)
     }
@@ -572,21 +578,33 @@ internal fun GroupRoomPage(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            Surface(
+                shape = CircleShape,
+                color = MuseColors.AccentSoft,
+                border = BorderStroke(1.dp, MuseColors.AccentBorder)
+            ) {
+                Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Coffee,
+                        contentDescription = "Logo cangkir kopi panas Ruang Ngopi",
+                        tint = MuseColors.Accent,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(9.dp))
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                verticalArrangement = Arrangement.spacedBy(1.dp)
             ) {
+                // Judul halaman tetap; nama grup tampil terpisah di bawahnya
+                // dan tidak mengubah judul saat grup diganti nama.
                 Text(
-                    text = room.config.safeRoomDisplayName,
-                    style = MaterialTheme.typography.headlineSmall.copy(fontSize = 20.sp, lineHeight = 24.sp),
+                    text = "Ruang Ngopi",
+                    style = MaterialTheme.typography.headlineSmall.copy(fontSize = 19.sp, lineHeight = 22.sp),
                     color = MuseColors.TextPrimary,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.clickable {
-                        roomNameDraft = room.config.safeRoomDisplayName
-                        roomNameError = null
-                        showRenameRoomDialog = true
-                    }
+                    overflow = TextOverflow.Ellipsis
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -600,9 +618,9 @@ internal fun GroupRoomPage(
                     )
                     Text(
                         text = when {
-                            !room.config.isConfigured -> "Ruang Ngopi lokal belum siap"
-                            room.isConnected -> "Ruang Ngopi • ${room.members.size} anggota aktif • lokal"
-                            else -> "Ruang Ngopi • ${room.members.size} anggota • lokal"
+                            !room.config.isConfigured -> "Grup lokal belum siap"
+                            room.isConnected -> "${room.config.safeRoomDisplayName} • ${room.members.size} anggota aktif • lokal"
+                            else -> "${room.config.safeRoomDisplayName} • ${room.members.size} anggota • lokal"
                         },
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 14.sp),
                         color = if (room.isConnected) MuseColors.StatusLiveText else MuseColors.TextSecondary,
@@ -776,13 +794,12 @@ internal fun GroupRoomPage(
         }
 
         if (room.members.isNotEmpty()) {
-            Row(
+            FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 3.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Surface(
                     onClick = {
@@ -810,7 +827,7 @@ internal fun GroupRoomPage(
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
-                            "Bangunkan grup",
+                            "Bangunkan",
                             color = Color.White,
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontSize = 12.sp,
@@ -845,25 +862,25 @@ internal fun GroupRoomPage(
                         ) {
                             AccountAvatar(
                                 account = member.account,
-                                size = 22.dp,
+                                size = 18.dp,
                                 showLiveDot = status.startsWith("Siap")
                             )
                             Column {
                                 Text(
                                     member.account.label,
                                     style = MaterialTheme.typography.labelMedium.copy(
-                                        fontSize = 12.sp,
-                                        lineHeight = 14.sp,
+                                        fontSize = 11.sp,
+                                        lineHeight = 12.sp,
                                         fontWeight = FontWeight.Bold
                                     ),
                                     color = MuseColors.TextPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 96.dp)
+                                    modifier = Modifier.widthIn(max = 76.dp)
                                 )
                                 Text(
                                     status,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 9.sp, lineHeight = 11.sp),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 8.sp, lineHeight = 9.sp),
                                     color = MuseColors.TextSecondary,
                                     maxLines = 1
                                 )
@@ -881,7 +898,27 @@ internal fun GroupRoomPage(
             )
         }
 
-        if (room.messages.isNotEmpty()) {
+        if (room.messages.isNotEmpty() && !messageSearchExpanded && messageSearchQuery.isBlank()) {
+            Surface(
+                onClick = { messageSearchExpanded = true },
+                shape = CircleShape,
+                color = MuseColors.SurfaceWhite,
+                border = BorderStroke(1.dp, MuseColors.BorderSubtle),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 3.dp)
+                    .height(RuangNgopiUiMetrics.SEARCH_HEIGHT_DP.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.Search, contentDescription = "Cari pesan", tint = MuseColors.TextMuted, modifier = Modifier.size(16.dp))
+                    Text("Cari pesan atau pengirim", color = MuseColors.TextMuted, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp))
+                }
+            }
+        } else if (room.messages.isNotEmpty()) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MuseColors.SurfaceWhite,
@@ -923,12 +960,12 @@ internal fun GroupRoomPage(
                                 color = MuseColors.TextPrimary
                             ),
                             cursorBrush = SolidColor(MuseColors.Accent),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().focusRequester(messageSearchFocus)
                         )
                     }
                     if (messageSearchQuery.isNotBlank()) {
                         Surface(
-                            onClick = { messageSearchQuery = "" },
+                            onClick = { messageSearchQuery = ""; messageSearchExpanded = false },
                             shape = CircleShape,
                             color = MuseColors.SurfaceSoft
                         ) {
@@ -962,12 +999,12 @@ internal fun GroupRoomPage(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 3.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Surface(
+                modifier = Modifier.weight(1f),
                 onClick = { showInstructionPresets = !showInstructionPresets },
                 shape = CircleShape,
                 color = if (showInstructionPresets) MuseColors.AccentSoft else MuseColors.SurfaceSoft,
@@ -980,7 +1017,7 @@ internal fun GroupRoomPage(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        "Template tugas",
+                        "Template",
                         color = MuseColors.TextPrimary,
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontSize = 12.sp,
@@ -990,6 +1027,7 @@ internal fun GroupRoomPage(
                 }
             }
             Surface(
+                modifier = Modifier.weight(1f),
                 onClick = { showTaskStatus = !showTaskStatus },
                 shape = CircleShape,
                 color = if (showTaskStatus) MuseColors.AccentSoft else MuseColors.SurfaceSoft,
@@ -1002,7 +1040,7 @@ internal fun GroupRoomPage(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        "Status tugas" + if (room.activeDispatchAccountIds.isNotEmpty()) {
+                        "Status" + if (room.activeDispatchAccountIds.isNotEmpty()) {
                             " • ${room.activeDispatchAccountIds.size} jalan"
                         } else {
                             ""
@@ -1017,6 +1055,7 @@ internal fun GroupRoomPage(
                 }
             }
             Surface(
+                modifier = Modifier.weight(1f),
                 onClick = onOpenTeamWorkspace,
                 shape = CircleShape,
                 color = MuseColors.AccentSoft,
@@ -1029,7 +1068,7 @@ internal fun GroupRoomPage(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        "Satu Meja (Tim)",
+                        "Papan Kerja",
                         color = MuseColors.AccentText,
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontSize = 12.sp,
@@ -3000,7 +3039,7 @@ private fun MessageActionDropdown(
             onClick = onCopy
         )
         DropdownMenuItem(
-            text = { Text("Jadikan tugas Satu Meja", color = MuseColors.TextPrimary) },
+            text = { Text("Jadikan tugas Papan Kerja", color = MuseColors.TextPrimary) },
             onClick = onCreateTeamTask
         )
         DropdownMenuItem(

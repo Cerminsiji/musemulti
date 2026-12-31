@@ -1465,6 +1465,9 @@ class MainActivity : ComponentActivity() {
         webViewManager.flushAllCookies()
         if (leavingId != null) {
             updateAccountField(leavingId) { if (it.unreadCount > 0) it.copy(unreadCount = 0) else it }
+            // Nyalakan deteksi pesan masuk latar agar badge notifikasi
+            // muncul di card tab Akun seperti repo asli.
+            webViewManager.setAccountBackgroundState(leavingId, inBackground = true)
         }
         // Keep warm WebViews running while inside the app so incoming messages trigger in-app badges
         activeAccountId = null
@@ -1517,8 +1520,12 @@ class MainActivity : ComponentActivity() {
         accountRepository.recordDailyOpen()
         dailyActivity = accountRepository.loadRecentDailyActivity()
         sessionStartElapsedMs = SystemClock.elapsedRealtime()
+        val previousId = activeAccountId
         activeAccountId = account.id
         webViewManager.setAccountBackgroundState(account.id, inBackground = false)
+        if (previousId != null && previousId != account.id) {
+            webViewManager.setAccountBackgroundState(previousId, inBackground = true)
+        }
     }
 
     private fun createAndOpenAccount(label: String, accentId: String, avatarIconId: String) {
