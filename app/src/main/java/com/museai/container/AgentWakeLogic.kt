@@ -419,3 +419,103 @@ object WakeQueuePolicy {
         return parts.joinToString(" • ")
     }
 }
+
+/** Eco mode (1.9.9): low RAM or battery below 20% lightens the app. */
+object EcoModePolicy {
+    data class EcoState(
+        val active: Boolean,
+        val reason: String,
+        val maxWarmWebViews: Int,
+        val pollMultiplier: Int
+    )
+    fun evaluate(
+        batteryPercent: Int?,
+        ramWarningCritical: Boolean,
+        ramWarning: Boolean,
+        requestedMaxWarm: Int
+    ): EcoState {
+        val lowBattery = batteryPercent != null && batteryPercent < 20
+        return when {
+            ramWarningCritical || (lowBattery && ramWarning) -> EcoState(
+                true,
+                if (ramWarningCritical) "RAM rendah" else "Baterai di bawah 20% dan RAM ketat",
+                1, 3
+            )
+            lowBattery -> EcoState(
+                true, "Baterai di bawah 20%",
+                minOf(requestedMaxWarm, 2), 2
+            )
+            ramWarning -> EcoState(
+                true, "RAM ketat", minOf(requestedMaxWarm, 2), 2
+            )
+            else -> EcoState(false, "", requestedMaxWarm, 1)
+        }
+    }
+    fun label(state: EcoState): String =
+        if (!state.active) "" else
+            "Mode hemat aktif (${state.reason}): WebView hangat maks " +
+                "${state.maxWarmWebViews}, polling diperlambat"
+}
+
+/** Queue priority (1.9.9): blocker, stage owner, deadline, then FIFO. */
+object QueuePriorityPolicy {
+    data class Item(
+        val accountId: String,
+        val isBlocker: Boolean = false,
+        val isStageOwner: Boolean = false,
+        val dueAtEpochMs: Long = 0L,
+        val sequence: Long = 0L
+    )
+    fun sort(items: List<Item>): List<Item> = items.sortedWith(
+        compareByDescending<Item> { it.isBlocker }
+            .thenByDescending { it.isStageOwner }
+            .thenBy { if (it.dueAtEpochMs > 0L) it.dueAtEpochMs else Long.MAX_VALUE }
+            .thenBy { it.sequence }
+    )
+}
+
+/** WebView health score per account (1.9.9). */
+object WebViewHealthPolicy {
+    enum class Health { READY, SLOW, RENDERER_DEAD, NEEDS_RELOAD, SLEEPING }
+    fun evaluate(
+        isWarm: Boolean,
+        isRecovering: Boolean,
+        recoveryFailed: Boolean,
+        rendererDead: Boolean,
+        loadProgress: Int
+    ): Pair<Health, String> = when {
+        recoveryFailed || rendererDead ->
+            Health.RENDERER_DEAD to "Renderer mati • ketuk Muat ulang manual"
+        isRecovering ->
+            Health.NEEDS_RELOAD to "Memulihkan • tunggu atau muat ulang manual"
+        !isWarm -> Health.SLEEPING to "Tidur • bangun saat giliran antre"
+        loadProgress in 1..90 -> Health.SLOW to "Lambat memuat • tunggu sebentar"
+        else -> Health.READY to "Siap"
+    }
+    fun score(health: Health): Int = when (health) {
+        Health.READY -> 100
+        Health.SLOW -> 60
+        Health.SLEEPING -> 50
+        Health.NEEDS_RELOAD -> 30
+        Health.RENDERER_DEAD -> 0
+    }
+}
+
+/**
+ * Weekly guard (1.9.9): a Muse whose weekly quota is nearly gone is
+ * warned and deprioritized for heavy work with a handoff suggestion to
+ * another active-group member. Never wakes outside-group accounts and
+ * never rotates accounts to bypass quota.
+ */
+object WeeklyGuardPolicy {
+    enum class Guard { OK, WARN, NO_HEAVY }
+    fun evaluate(weeklyRemainingPercent: Int?): Guard = when {
+        weeklyRemainingPercent == null -> Guard.OK
+        weeklyRemainingPercent <= 10 -> Guard.NO_HEAVY
+        weeklyRemainingPercent <= 20 -> Guard.WARN
+        else -> Guard.OK
+    }
+    fun warningText(label: String, remainingPercent: Int): String =
+        "$label weekly tersisa $remainingPercent%. Tugas berat sebaiknya " +
+            "handoff ke anggota grup aktif lain."
+}

@@ -1,5 +1,12 @@
 # Change log
 
+## 1.9.9
+
+- Mode hemat otomatis saat RAM rendah atau baterai di bawah 20%: WebView hangat dikurangi, polling diperlambat, statusnya terlihat di Ruang Ngopi.
+- Tombol Jeda Semua dan Lanjutkan untuk antrean aksi tanpa menghapus tugas, outbox, atau papan.
+- Prioritas antrean berdasarkan blocker, pemilik tahap, deadline, lalu urutan masuk; pengaman weekly memperingatkan dan menyarankan handoff.
+- Ekspor Papan Kerja ke PDF laporan harian lokal dan shortcut grup di layar utama.
+
 ## 1.9.8
 
 - Halaman akun yang tertutup sistem untuk menghemat memori sekarang dibuka lagi otomatis dengan batas percobaan dan jeda, tidak lagi nyangkut di layar memulihkan.

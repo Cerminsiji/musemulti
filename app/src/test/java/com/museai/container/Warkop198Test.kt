@@ -125,3 +125,34 @@ class SerialAction198Test {
         assertEquals(1, WakeQueuePolicy.MAX_PARALLEL_ACTION)
     }
 }
+
+class Saran199Test {
+    @Test fun ecoModeOnLowBatteryOrRam() {
+        assertTrue(EcoModePolicy.evaluate(15, false, false, 3).active)
+        assertEquals(2, EcoModePolicy.evaluate(15, false, false, 3).maxWarmWebViews)
+        assertEquals(1, EcoModePolicy.evaluate(90, true, false, 3).maxWarmWebViews)
+        assertFalse(EcoModePolicy.evaluate(90, false, false, 3).active)
+    }
+    @Test fun queuePriorityBlockerOwnerDeadlineFifo() {
+        val sorted = QueuePriorityPolicy.sort(listOf(
+            QueuePriorityPolicy.Item("fifo", sequence = 1),
+            QueuePriorityPolicy.Item("deadline", dueAtEpochMs = 100, sequence = 2),
+            QueuePriorityPolicy.Item("owner", isStageOwner = true, sequence = 3),
+            QueuePriorityPolicy.Item("blocker", isBlocker = true, sequence = 4)
+        ))
+        assertEquals(
+            listOf("blocker", "owner", "deadline", "fifo"),
+            sorted.map { it.accountId }
+        )
+    }
+    @Test fun healthAndWeeklyGuard() {
+        assertEquals(
+            WebViewHealthPolicy.Health.RENDERER_DEAD,
+            WebViewHealthPolicy.evaluate(true, false, true, false, 100).first
+        )
+        assertEquals(100, WebViewHealthPolicy.score(WebViewHealthPolicy.Health.READY))
+        assertEquals(WeeklyGuardPolicy.Guard.NO_HEAVY, WeeklyGuardPolicy.evaluate(5))
+        assertEquals(WeeklyGuardPolicy.Guard.WARN, WeeklyGuardPolicy.evaluate(15))
+        assertEquals(WeeklyGuardPolicy.Guard.OK, WeeklyGuardPolicy.evaluate(null))
+    }
+}

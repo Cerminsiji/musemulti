@@ -143,6 +143,14 @@ internal class GroupRoom(
     /** FIFO queue behind the max-3 active slots, for UI + Papan Kerja. */
     var waitingDispatchAccountIds by mutableStateOf<List<String>>(emptyList())
         private set
+    /** 1.9.9: pause the action queue without dropping tasks/outbox/board. */
+    var dispatchPaused by mutableStateOf(false)
+        private set
+    fun setDispatchPaused(paused: Boolean) { dispatchPaused = paused }
+    /** 1.9.9 eco-mode label shown in Ruang Ngopi when active. */
+    var ecoModeLabel by mutableStateOf("")
+        private set
+    fun setEcoModeLabel(label: String) { ecoModeLabel = label }
     var errorMessage by mutableStateOf<String?>(null)
         private set
 
@@ -1445,7 +1453,41 @@ internal class GroupRoom(
             // History excludes the root/latest message itself (it is sent
             // separately as the newest prompt): less duplication, less leak.
             val snapshotMessages = messages.filter { it.id < afterMessageId }
-            val tokensByAccount = readyTargets.associate { member ->
+            // 1.9.9 priority: blocker, stage owner, deadline, FIFO.
+            // Weekly guard: nearly-exhausted Muse go last for heavy
+            // work with a handoff warning (no quota-bypass rotation).
+            val prioritizedTargets = run {
+                val items = readyTargets.mapIndexed { index, member ->
+                    val task = accountTaskStatuses[member.account.id]
+                    val remaining = member.account.usageQuota
+                        ?.weeklyUsedPercent?.let { 100 - it }
+                    if (remaining != null &&
+                        WeeklyGuardPolicy.evaluate(remaining) !=
+                        WeeklyGuardPolicy.Guard.OK
+                    ) {
+                        notes.add(
+                            WeeklyGuardPolicy.warningText(
+                                member.account.label, remaining
+                            )
+                        )
+                    }
+                    QueuePriorityPolicy.Item(
+                        accountId = member.account.id,
+                        isBlocker = task?.detail
+                            ?.contains("blocker", ignoreCase = true) == true,
+                        isStageOwner = task != null &&
+                            task.phase != AccountTaskPhase.WAITING,
+                        sequence = index.toLong() +
+                            if (WeeklyGuardPolicy.evaluate(remaining) ==
+                                WeeklyGuardPolicy.Guard.NO_HEAVY
+                            ) 10_000L else 0L
+                    )
+                }
+                val order = QueuePriorityPolicy.sort(items)
+                    .map { it.accountId }
+                readyTargets.sortedBy { order.indexOf(it.account.id) }
+            }
+            val tokensByAccount = prioritizedTargets.associate { member ->
                 val token = turnTokenSeq.incrementAndGet()
                 activeTurnAccount[token] = member.account.id
                 turnStatus[token] = if (!fromSender.isNullOrBlank()) {
@@ -1461,7 +1503,7 @@ internal class GroupRoom(
             }
             withContext(Dispatchers.Main) {
                 if (generation == dispatchGeneration.get()) {
-                    readyTargets.forEach { setMemberWakeStatus(it.account.id, "Menyiapkan") }
+                    prioritizedTargets.forEach { setMemberWakeStatus(it.account.id, "Menyiapkan") }
                     publishAggregateStatus()
                 }
             }
@@ -1470,7 +1512,7 @@ internal class GroupRoom(
                 // Supervisor: cancelling one member's turn (removed from the
                 // group / invalidated) must not cancel its siblings.
                 supervisorScope {
-                    readyTargets.map { member ->
+                    prioritizedTargets.map { member ->
                         async(Dispatchers.Default) {
                             val token = tokensByAccount.getValue(member.account.id)
                             turnJobs[token] = coroutineContext[Job] ?: return@async
@@ -1502,6 +1544,17 @@ internal class GroupRoom(
                                         "Antre izin jalan paralel",
                                         turnToken = token, rootKey = budget.rootKey
                                     )
+                                    // Jeda Semua: hold here, keeping the
+                                    // turn/outbox/board intact, until
+                                    // Lanjutkan or cancellation.
+                                    while (dispatchPaused &&
+                                        token !in cancelledTurnTokens &&
+                                        generation == dispatchGeneration.get()
+                                    ) {
+                                        turnStatus[token] =
+                                            "Antre dijeda: ${member.account.label}"
+                                        delay(500L)
+                                    }
                                     dispatchSemaphore.acquire()
                                     permitAcquired = true
                                     runningTurnTokens.add(token)
