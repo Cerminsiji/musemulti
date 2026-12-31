@@ -51,6 +51,8 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.MarkChatUnread
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.NorthEast
@@ -641,6 +643,23 @@ private fun AccountsPage(
             }
         }
 
+        // Hub ringkasan ala meja warkop: keadaan tim terbaca sekali pandang
+        // sebelum daftar akun, tanpa kartu besar yang memakan layar.
+        item(key = "account_hub_summary", contentType = "hub_summary") {
+            AccountHubSummary(
+                totalAccounts = accounts.size,
+                activeGroupCount = activeCount,
+                warmActiveCount = accounts.count { it.id in groupMemberIds && it.id in warmAccountIds },
+                sleepingCount = newCount,
+                pinnedCount = accounts.count { it.isPinned },
+                lowWeeklyCount = accounts.count { account ->
+                    val used = account.usageQuota?.weeklyUsedPercent
+                    used != null && (100 - used) <= 20
+                },
+                modifier = Modifier.padding(horizontal = 20.dp)
+            )
+        }
+
         // Compact filter bar
         item(key = "filter_bar", contentType = "filter") {
             Row(
@@ -798,6 +817,87 @@ private fun AccountsPage(
 
 
 @Composable
+private fun AccountHubSummary(
+    totalAccounts: Int,
+    activeGroupCount: Int,
+    warmActiveCount: Int,
+    sleepingCount: Int,
+    pinnedCount: Int,
+    lowWeeklyCount: Int,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MuseColors.SurfaceWhite,
+        border = BorderStroke(1.dp, MuseColors.BorderSubtle),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "Meja akun",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MuseColors.TextPrimary
+                )
+                Text(
+                    "$warmActiveCount/$activeGroupCount grup siap",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MuseColors.StatusLiveText
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                HubStatChip("Total", totalAccounts.toString(), Modifier.weight(1f))
+                HubStatChip("Aktif grup", activeGroupCount.toString(), Modifier.weight(1f))
+                HubStatChip("Tidur wajib", sleepingCount.toString(), Modifier.weight(1f))
+                HubStatChip("Pin", pinnedCount.toString(), Modifier.weight(1f))
+            }
+            if (lowWeeklyCount > 0) {
+                Text(
+                    "$lowWeeklyCount akun weekly tersisa 20% atau kurang",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MuseColors.StatusDanger
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HubStatChip(label: String, value: String, modifier: Modifier = Modifier) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MuseColors.SurfaceMuted,
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                value,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                color = MuseColors.TextPrimary,
+                maxLines = 1
+            )
+            Text(
+                label,
+                fontSize = 9.sp,
+                color = MuseColors.TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
 private fun CompactAccountRow(
     account: MuseAccount,
     isGroupMember: Boolean,
@@ -862,6 +962,15 @@ private fun CompactAccountRow(
                         color = MuseColors.TextMuted,
                         maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
+                    account.usageQuota?.weeklyUsedPercent?.let { used ->
+                        val remaining = (100 - used).coerceIn(0, 100)
+                        LinearProgressIndicator(
+                            progress = { remaining / 100f },
+                            modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
+                            color = if (remaining <= 20) MuseColors.StatusDanger else MuseColors.Accent,
+                            trackColor = MuseColors.SurfaceMuted
+                        )
+                    }
                 }
             }
             Icon(
@@ -2100,15 +2209,15 @@ private fun EditorialBottomNavBar(
             )
 
             BottomNavIconItem(
-                icon = Icons.Rounded.Groups,
+                icon = Icons.Rounded.Forum,
                 label = "Ruang Ngopi",
                 selected = selectedTab == HomeTab.GROUP_ROOM,
                 onClick = { onTabSelected(HomeTab.GROUP_ROOM) },
                 modifier = Modifier.weight(1f)
             )
             BottomNavIconItem(
-                icon = Icons.Rounded.Groups,
-                label = "Tim",
+                icon = Icons.Rounded.Dashboard,
+                label = "Papan",
                 selected = selectedTab == HomeTab.TEAM,
                 onClick = { onTabSelected(HomeTab.TEAM) },
                 modifier = Modifier.weight(1f)
@@ -2158,11 +2267,21 @@ private fun BottomNavIconItem(
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .offset(x = 4.dp, y = (-2).dp)
-                            .size(9.dp)
+                            .offset(x = 10.dp, y = (-5).dp)
+                            .height(15.dp)
                             .clip(CircleShape)
                             .background(MuseColors.StatusDanger)
-                    )
+                            .padding(horizontal = 4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (badgeCount > 99) "99+" else badgeCount.toString(),
+                            color = Color.White,
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
             Text(
