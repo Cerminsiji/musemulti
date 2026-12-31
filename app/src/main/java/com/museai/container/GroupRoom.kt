@@ -143,14 +143,6 @@ internal class GroupRoom(
     /** FIFO queue behind the max-3 active slots, for UI + Papan Kerja. */
     var waitingDispatchAccountIds by mutableStateOf<List<String>>(emptyList())
         private set
-    /** 1.9.9: pause the action queue without dropping tasks/outbox/board. */
-    var dispatchPaused by mutableStateOf(false)
-        private set
-    fun setDispatchPaused(paused: Boolean) { dispatchPaused = paused }
-    /** 1.9.9 eco-mode label shown in Ruang Ngopi when active. */
-    var ecoModeLabel by mutableStateOf("")
-        private set
-    fun setEcoModeLabel(label: String) { ecoModeLabel = label }
     var errorMessage by mutableStateOf<String?>(null)
         private set
 
