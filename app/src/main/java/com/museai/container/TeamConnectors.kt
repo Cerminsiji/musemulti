@@ -80,7 +80,7 @@ object ConnectorCatalog {
     /** Built-ins that truly run via Android intents/SAF, no credentials. */
     fun builtins(): List<TeamConnector> = listOf(
         TeamConnector(
-            id = "satu-meja-lokal", name = "Satu Meja", provider = "Penyimpanan lokal aplikasi",
+            id = "satu-meja-lokal", name = "Papan Kerja", provider = "Penyimpanan lokal aplikasi",
             kind = ConnectorKind.BUILTIN, category = "File",
             capabilities = listOf(
                 "Papan otomatis per grup", "File bersama lokal",

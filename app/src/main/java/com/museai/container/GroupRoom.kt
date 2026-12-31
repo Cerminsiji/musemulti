@@ -1843,7 +1843,7 @@ internal class GroupRoom(
 }
 
 private const val MAX_AGENT_RELAY_DEPTH = 4
-private const val MAX_PARALLEL_DISPATCH = WakeQueuePolicy.MAX_PARALLEL_ACTION
+private val MAX_PARALLEL_DISPATCH = WakeQueuePolicy.MAX_PARALLEL_ACTION
 private const val GROUP_REPLY_STABLE_MS = 10_000L
 private const val CALL_REPLY_STABLE_MS = 2_500L
 private val EVERYONE_MENTION = Regex("(?i)(?<![\\p{L}\\p{N}_@])@(semua|all|everyone)(?![\\p{L}\\p{N}_])")

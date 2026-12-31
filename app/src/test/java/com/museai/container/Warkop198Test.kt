@@ -156,3 +156,52 @@ class Saran199Test {
         assertEquals(WeeklyGuardPolicy.Guard.OK, WeeklyGuardPolicy.evaluate(null))
     }
 }
+
+class HandoffParser199Test {
+    private val members = listOf(
+        BoardAutoFill.MemberRef("muse_d282fa474e2b", "Muse 1", "muse-1"),
+        BoardAutoFill.MemberRef("a2", "Muse 2", "muse-2"),
+        BoardAutoFill.MemberRef("a3", "Muse 3", "muse-3")
+    )
+    @Test fun multiRecipientHandlesResolve() {
+        val targets = BoardAutoFill.resolveHandoffTargets(
+            "@muse-1 @muse-3", members
+        )
+        assertEquals(listOf("Muse 1", "Muse 3"), targets.map { it.label })
+    }
+    @Test fun handleVariationsAndProductionContext() {
+        assertEquals(
+            listOf("Muse 1"),
+            BoardAutoFill.resolveHandoffTargets("@muse1", members)
+                .map { it.label }
+        )
+        assertEquals(
+            listOf("Muse 1"),
+            BoardAutoFill.resolveHandoffTargets("Muse 1", members)
+                .map { it.label }
+        )
+        assertEquals(
+            listOf("Muse 1"),
+            BoardAutoFill.resolveHandoffTargets(
+                "@muse-1 produksi", members
+            ).map { it.label }
+        )
+    }
+    @Test fun structuredMultiHandoffDoesNotQueueConfirmation() {
+        val state = BoardAutoFill.ingest(
+            TeamWorkspaceState(),
+            BoardAutoFill.IngestInput(
+                groupId = "g1", messageKey = "k1",
+                senderAccountId = "a2", senderLabel = "Muse 2",
+                text = "UPDATE PAPAN: tugas=Video; status=review; " +
+                    "handoff=@muse-1 @muse-3",
+                members = members
+            )
+        )
+        assertTrue(
+            state.pendingConfirmations.none {
+                it.reason.contains("tidak dikenal")
+            }
+        )
+    }
+}

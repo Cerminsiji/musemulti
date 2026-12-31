@@ -4,7 +4,7 @@ import java.util.Calendar
 import java.util.Locale
 
 /**
- * Satu Meja auto-fill (1.9.1): one Ruang Ngopi group chat IS the team, and
+ * Papan Kerja auto-fill (1.9.1): one Ruang Ngopi group chat IS the team, and
  * its board fills itself from that group's chat. Owner messages and Muse
  * replies are parsed for tasks, owners/roles, status, deadlines, blockers,
  * decisions/pivots, files/evidence, and handoffs — in natural Indonesian,
@@ -109,7 +109,7 @@ object BoardAutoFill {
             extractions += Extraction(
                 kind = "FILE",
                 title = "File lokal terdaftar: $name",
-                detail = "Lampiran chat tersimpan di file bersama lokal Satu Meja",
+                detail = "Lampiran chat tersimpan di file bersama lokal Papan Kerja",
                 confidence = 95,
                 taskId = task?.id ?: "",
                 taskTitle = task?.title ?: "",
@@ -143,10 +143,16 @@ object BoardAutoFill {
                     targetTask.ownerAccountId != input.senderAccountId &&
                     targetTask.handoffToAccountId != input.senderAccountId
                 ) {
+                    val ownerLabel = input.members.firstOrNull {
+                        it.accountId == targetTask.ownerAccountId
+                    }?.label ?: next.roleCards.firstOrNull {
+                        it.accountId == targetTask.ownerAccountId &&
+                            it.groupId == input.groupId
+                    }?.name ?: "Muse pemilik tugas"
                     effective = extraction.copy(
-                        conflictReason = "Tugas ini bagian Muse lain " +
-                            "(${targetTask.ownerAccountId}); update perlu " +
-                            "handoff/konfirmasi pemilik"
+                        conflictReason = "Tugas ini bagian $ownerLabel. " +
+                            "Minta handoff dari $ownerLabel atau terima " +
+                            "update ini sebagai konfirmasi pemilik."
                     )
                 }
             }
@@ -330,26 +336,45 @@ object BoardAutoFill {
         if (!isForwardedInfo &&
             handoffWords.any { lower.contains(it) }
         ) {
-            val target = member ?: members.firstOrNull {
-                it.accountId != input.senderAccountId
-            }
+            val targets = resolveHandoffTargets(clause, input.members)
+                .filter { it.accountId != input.senderAccountId }
+                .ifEmpty {
+                    listOfNotNull(member ?: members.firstOrNull {
+                        it.accountId != input.senderAccountId
+                    })
+                }
             val purpose = clause.substringAfter("untuk", "")
                 .trim().trim('.', ' ')
             val task = matchingTask(state, input.groupId, clause)
                 ?: senderActiveTask(state, input)
-            result += Extraction(
-                kind = "HANDOFF",
-                title = "Handoff ke ${target?.label ?: "?"}",
-                detail = clause,
-                confidence = (if (target != null) 88 else 45) - hedgePenalty,
-                taskId = task?.id ?: "",
-                taskTitle = task?.title ?: purpose
-                    .takeIf { it.isNotBlank() }
-                    ?.let { capitalize(it) } ?: "",
-                handoffToAccountId = target?.accountId ?: "",
-                conflictReason = if (target == null)
-                    "Penerima handoff tidak jelas dari chat" else ""
-            )
+            if (targets.isEmpty()) {
+                result += Extraction(
+                    kind = "HANDOFF",
+                    title = "Handoff ke ?",
+                    detail = clause,
+                    confidence = 45 - hedgePenalty,
+                    taskId = task?.id ?: "",
+                    taskTitle = task?.title ?: purpose
+                        .takeIf { it.isNotBlank() }
+                        ?.let { capitalize(it) } ?: "",
+                    conflictReason =
+                        "Penerima handoff tidak jelas dari chat"
+                )
+            } else {
+                targets.forEach { target ->
+                    result += Extraction(
+                        kind = "HANDOFF",
+                        title = "Handoff ke ${target.label}",
+                        detail = clause,
+                        confidence = 88 - hedgePenalty,
+                        taskId = task?.id ?: "",
+                        taskTitle = task?.title ?: purpose
+                            .takeIf { it.isNotBlank() }
+                            ?.let { capitalize(it) } ?: "",
+                        handoffToAccountId = target.accountId
+                    )
+                }
+            }
             return result
         }
 
@@ -919,23 +944,36 @@ object BoardAutoFill {
             )
         }
         if (update.handoff.isNotBlank()) {
-            val target = input.members.firstOrNull {
-                it.label.equals(update.handoff, ignoreCase = true) ||
-                    it.mention.equals(update.handoff.trim('@'), ignoreCase = true) ||
-                    normalize(it.label) == normalize(update.handoff)
-            }
+            // 1.9.10: "@muse-1 @muse-3" is two recipients and
+            // "@muse-1 produksi" is one recipient plus task context.
+            // Resolve every handle token against active-group members
+            // instead of exact-matching the whole string.
+            val targets = resolveHandoffTargets(update.handoff, input.members)
             val task = senderActiveTask(state, input)
-            result += Extraction(
-                kind = "HANDOFF",
-                title = "Handoff ke ${update.handoff}",
-                detail = "UPDATE PAPAN",
-                confidence = if (target != null) 95 else 45,
-                taskId = task?.id ?: "",
-                taskTitle = task?.title ?: "",
-                handoffToAccountId = target?.accountId ?: "",
-                conflictReason = if (target == null)
-                    "Penerima handoff tidak dikenal di grup ini" else ""
-            )
+            if (targets.isEmpty()) {
+                result += Extraction(
+                    kind = "HANDOFF",
+                    title = "Handoff ke ${update.handoff}",
+                    detail = "UPDATE PAPAN",
+                    confidence = 45,
+                    taskId = task?.id ?: "",
+                    taskTitle = task?.title ?: "",
+                    conflictReason =
+                        "Penerima handoff tidak dikenal di grup ini"
+                )
+            } else {
+                targets.forEach { target ->
+                    result += Extraction(
+                        kind = "HANDOFF",
+                        title = "Handoff ke ${target.label}",
+                        detail = "UPDATE PAPAN",
+                        confidence = 95,
+                        taskId = task?.id ?: "",
+                        taskTitle = task?.title ?: "",
+                        handoffToAccountId = target.accountId
+                    )
+                }
+            }
         }
         if (update.result.isNotBlank()) {
             val lower = update.result.lowercase(Locale.ROOT)
@@ -1277,6 +1315,33 @@ object BoardAutoFill {
             .filter { it.second >= 40 }
             .maxByOrNull { it.second }
             ?.first
+    }
+
+    /**
+     * Resolve handoff recipients from free text: "@muse-1 @muse-3",
+     * "@muse1", "Muse 1", and "@muse-1 produksi" (produksi is task
+     * context, not part of the name) all map to active-group members.
+     */
+    fun resolveHandoffTargets(
+        text: String,
+        members: List<MemberRef>
+    ): List<MemberRef> {
+        fun key(raw: String): String =
+            raw.lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
+        val tokens = text.lowercase(Locale.ROOT)
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.isNotBlank() }
+        val keys = mutableSetOf<String>()
+        tokens.forEach { keys += key(it) }
+        tokens.zipWithNext().forEach { (a, b) -> keys += key(a + b) }
+        return members.filter { member ->
+            val memberKeys = setOf(
+                key(member.label),
+                key(member.mention),
+                "muse" + member.label.filter { it.isDigit() }
+            ).filter { it.isNotBlank() && it != "muse" }
+            memberKeys.any { it in keys }
+        }.distinctBy { it.accountId }
     }
 
     private fun mentionedMembers(

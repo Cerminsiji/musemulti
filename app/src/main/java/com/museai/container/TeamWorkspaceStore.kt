@@ -77,20 +77,20 @@ class TeamWorkspaceStore(private val context: Context) {
             conflicts.forEach { conflict ->
                 next = TeamLogic.notify(
                     next, TeamNotifKind.BLOCKER,
-                    "Konflik chat vs papan Satu Meja", conflict,
+                    "Konflik chat vs Papan Kerja", conflict,
                     dedupeKey = "conflict:${conflict.hashCode()}"
                 )
             }
             next.copy(
                 audit = next.audit + conflicts.map {
                     TeamHistoryEntry(
-                        System.currentTimeMillis(), "Satu Meja",
+                        System.currentTimeMillis(), "Papan Kerja",
                         "Konflik chat vs papan ditandai", it
                     )
                 }
             )
         }
-        statusMessage = "Ada konflik chat vs papan Satu Meja. Papan/keputusan aktif menang; " +
+        statusMessage = "Ada konflik chat vs Papan Kerja. Papan/keputusan aktif menang; " +
             "cek notifikasi Tim."
     }
 
@@ -242,18 +242,20 @@ class TeamWorkspaceStore(private val context: Context) {
     fun ingestChatMessage(input: BoardAutoFill.IngestInput) {
         if (input.messageKey in state.processedMessageKeys) return
         mutate { BoardAutoFill.ingest(it, input) }
+        // One source of truth: total pending for this group, matching
+        // the header and the confirmation queue count.
         val pending = state.pendingConfirmations.count {
-            it.groupId == input.groupId &&
-                it.sourceMessageKey == input.messageKey
+            it.groupId == input.groupId
         }
         if (pending > 0) {
-            statusMessage = "$pending update dari chat perlu konfirmasi di papan Satu Meja."
+            statusMessage =
+                "$pending update perlu konfirmasi di Papan Kerja."
         }
     }
 
     fun acceptConfirmation(confirmationId: String, actor: String) {
         mutate { BoardAutoFill.acceptConfirmation(it, confirmationId, actor) }
-        statusMessage = "Update diterima dan masuk papan Satu Meja."
+        statusMessage = "Update diterima dan masuk Papan Kerja."
     }
 
     fun rejectConfirmation(confirmationId: String, actor: String) {
@@ -569,7 +571,7 @@ class TeamWorkspaceStore(private val context: Context) {
         }
         val name = existing?.name ?: rawName
         if (TeamLogic.isDangerousFileName(name)) {
-            return "File ditolak: ekstensi berbahaya tidak boleh dibagikan di Satu Meja." to null
+            return "File ditolak: ekstensi berbahaya tidak boleh dibagikan di Papan Kerja." to null
         }
         if (declaredSize > TEAM_MAX_FILE_BYTES) {
             return "File ditolak: ukuran melebihi batas ${TEAM_MAX_FILE_BYTES / 1024 / 1024} MB." to null
@@ -631,14 +633,14 @@ class TeamWorkspaceStore(private val context: Context) {
                             recipientAccountId = actorAccountId,
                             recipientLabel = actorLabel,
                             openable = true,
-                            detail = "Terdaftar di file bersama lokal Satu Meja"
+                            detail = "Terdaftar di file bersama lokal Papan Kerja"
                         )
                     )
                 }
             }
         }
         val savedVersion = saved?.activeVersion ?: nextVersion
-        return "File \"$name\" versi $savedVersion tersimpan di file bersama lokal Satu Meja." to
+        return "File \"$name\" versi $savedVersion tersimpan di file bersama lokal Papan Kerja." to
             saved?.id
     }
 
@@ -799,7 +801,7 @@ class TeamWorkspaceStore(private val context: Context) {
                     type = "text/plain"
                     putExtra(Intent.EXTRA_TEXT, "Dari Team Workspace Warkop Muse")
                 },
-                "Bagikan dari Satu Meja"
+                "Bagikan dari Papan Kerja"
             )
             else -> connector.officialUrl
                 .takeIf { it.startsWith("https://") }
