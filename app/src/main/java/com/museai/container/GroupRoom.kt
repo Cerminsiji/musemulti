@@ -1510,17 +1510,6 @@ internal class GroupRoom(
                                         "Antre izin jalan paralel",
                                         turnToken = token, rootKey = budget.rootKey
                                     )
-                                    // Jeda Semua: hold here, keeping the
-                                    // turn/outbox/board intact, until
-                                    // Lanjutkan or cancellation.
-                                    while (dispatchPaused &&
-                                        token !in cancelledTurnTokens &&
-                                        generation == dispatchGeneration.get()
-                                    ) {
-                                        turnStatus[token] =
-                                            "Antre dijeda: ${member.account.label}"
-                                        delay(500L)
-                                    }
                                     dispatchSemaphore.acquire()
                                     permitAcquired = true
                                     runningTurnTokens.add(token)
