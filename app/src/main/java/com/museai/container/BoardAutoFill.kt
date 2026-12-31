@@ -323,7 +323,13 @@ object BoardAutoFill {
             "handoff", "serahkan ke", "oper ke", "diteruskan ke",
             "lanjutkan oleh", "dilanjutkan oleh", "lempar ke"
         )
-        if (handoffWords.any { lower.contains(it) }) {
+        val isForwardedInfo = listOf(
+            "info diteruskan", "informasi diteruskan",
+            "kabar diteruskan", "sudah info ke"
+        ).any { lower.contains(it) }
+        if (!isForwardedInfo &&
+            handoffWords.any { lower.contains(it) }
+        ) {
             val target = member ?: members.firstOrNull {
                 it.accountId != input.senderAccountId
             }
