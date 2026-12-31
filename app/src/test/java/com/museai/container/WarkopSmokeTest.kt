@@ -62,9 +62,9 @@ class WarkopSmokeTest {
             RuangNgopiUiMetrics.GROUP_CARD_HEIGHT_DP,
             RuangNgopiUiMetrics.ADD_GROUP_HEIGHT_DP
         )
-        assertTrue(RuangNgopiUiMetrics.GROUP_CARD_HEIGHT_DP in 48..54)
-        assertTrue(RuangNgopiUiMetrics.SEARCH_HEIGHT_DP in 44..50)
-        assertTrue(RuangNgopiUiMetrics.MEMBER_CHIP_HEIGHT_DP >= 38)
+        assertTrue(RuangNgopiUiMetrics.GROUP_CARD_HEIGHT_DP in 42..48)
+        assertTrue(RuangNgopiUiMetrics.SEARCH_HEIGHT_DP in 38..44)
+        assertTrue(RuangNgopiUiMetrics.MEMBER_CHIP_HEIGHT_DP in 30..36)
         assertTrue(RuangNgopiUiMetrics.COMPOSER_ACTION_DP >= 40)
         assertTrue(RuangNgopiUiMetrics.BOTTOM_NAV_RESERVE_DP < 78)
     }
