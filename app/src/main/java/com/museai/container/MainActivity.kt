@@ -899,7 +899,13 @@ class MainActivity : ComponentActivity() {
                                     rendererDeadAccountIds =
                                         rendererDeadAccountIds + account.id
                                     warmAccountIds = webViewManager.warmAccountIds
-                                    if (activeAccountId == account.id) {
+                                    // 1.9.8: recreate only within the
+                                    // automatic budget. When recovery
+                                    // gave up, wait for manual retry
+                                    // instead of looping recreate/die.
+                                    if (activeAccountId == account.id &&
+                                        !webViewManager.isRecoveryFailed(account.id)
+                                    ) {
                                         webViewRenderEpoch++
                                     }
                                 },
@@ -925,7 +931,15 @@ class MainActivity : ComponentActivity() {
                         recoveryStatus = recoveryStatuses[activeAccount.id]
                             ?: "",
                         onManualReload = {
-                            webViewManager.reloadAccount(activeAccount.id)
+                            // 1.9.8: if the WebView was destroyed with
+                            // its renderer there is nothing to reload;
+                            // recreate the page via render epoch so the
+                            // button always works.
+                            if (!webViewManager.reloadAccount(activeAccount.id)) {
+                                rendererDeadAccountIds =
+                                    rendererDeadAccountIds - activeAccount.id
+                                webViewRenderEpoch++
+                            }
                         },
                         onWebViewDetached = { detachedAccountId ->
                             if (backgroundMonitorEnabled) {
@@ -1179,8 +1193,17 @@ class MainActivity : ComponentActivity() {
                 member.account.id !in webViewManager.warmAccountIds &&
                 member.account.id !in groupRoom.activeDispatchAccountIds
         }
-        // Staged: at most two at a time, lease owners first.
-        sleeping.take(2).forEach { member ->
+        // Staged: at most three ready (Fatih), lease owners first, but
+        // WebView loading is a heavy action and runs one at a time; the
+        // rest stay queued and wake as each load finishes.
+        val staged = sleeping.take(WakeQueuePolicy.MAX_ACTIVE)
+        staged.drop(1).forEach { member ->
+            groupRoom.setMemberWakeStatus(
+                member.account.id, "Antre bangun • menunggu giliran"
+            )
+        }
+        lifecycleScope.launch {
+            staged.forEach { member ->
             val attempts = (wakeAttempts[member.account.id] ?: 0) + 1
             wakeAttempts[member.account.id] = attempts
             groupRoom.setMemberWakeStatus(
@@ -1191,7 +1214,6 @@ class MainActivity : ComponentActivity() {
                 member.account.label,
                 "Menyiapkan • sedang tugas grup"
             )
-            lifecycleScope.launch {
                 val ready = spaceWebViewBridge.warmAccount(member)
                 if (ready) {
                     wakeAttempts.remove(member.account.id)
@@ -1278,7 +1300,8 @@ class MainActivity : ComponentActivity() {
             // group is larger than the warm-WebView budget, earlier members
             // rotate out only after proving ready and stay prioritized for
             // dispatch instead of being silently skipped.
-            val batchSize = maxWarmWebViews.coerceIn(1, 2)
+            // WebView loading is a heavy action: one at a time.
+            val batchSize = 1
             // Lease/dispatch/call members wake first and are never rotated
             // out; idle members beyond the RAM warm cap queue honestly
             // instead of evicting a working agent.
@@ -1416,9 +1439,11 @@ class MainActivity : ComponentActivity() {
                 warmAccountIds = webViewManager.warmAccountIds
                 // Renderer-gone recovery only inside the active group (or
                 // foreground); outside-group accounts stay asleep.
-                if (groupRoom.members.any { it.account.id == account.id }) {
+                if (groupRoom.members.any { it.account.id == account.id } &&
+                    !webViewManager.isRecoveryFailed(account.id)
+                ) {
                     groupRoom.setMemberWakeStatus(
-                        account.id, "Memulihkan halaman (renderer mati)…"
+                        account.id, "Halaman tertutup oleh sistem, membuka lagi…"
                     )
                     wakeLeaseAgentsStaged()
                     warmGroupRoomAgent(account)

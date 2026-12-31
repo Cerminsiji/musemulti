@@ -1,5 +1,13 @@
 # Change log
 
+## 1.9.8
+
+- Halaman akun yang tertutup sistem untuk menghemat memori sekarang dibuka lagi otomatis dengan batas percobaan dan jeda, tidak lagi nyangkut di layar memulihkan.
+- Tombol Muat ulang manual benar-benar membuat ulang halaman bila WebView sudah hancur, dan ada pilihan Kembali ke Akun bila pemulihan gagal.
+- Sesi login, draft ketikan, dan pesan antre tetap aman saat halaman dipulihkan; pesan tidak terkirim ulang.
+- Prioritas renderer mengikuti halaman yang terlihat, jadi halaman aktif tidak ikut dibunuh sistem lebih dulu.
+- Maksimal 3 Muse grup aktif bangun/siap, tetapi aksi berat berjalan satu per satu secara antre agar sistem ringan; antrean berjalan otomatis bergantian sampai semua selesai.
+
 ## 1.9.7
 
 - Rak Skill baru di Pengaturan Tim: katalog skill Muse dari GitHub dan penyedia lain dengan penyedia, repo resmi, lisensi, kategori, kegunaan, status jujur, cara pasang, izin data tim, dan risiko.

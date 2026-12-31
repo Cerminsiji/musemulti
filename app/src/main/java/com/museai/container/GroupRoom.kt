@@ -140,6 +140,9 @@ internal class GroupRoom(
         private set
     var activeDispatchAccountIds by mutableStateOf<Set<String>>(emptySet())
         private set
+    /** FIFO queue behind the max-3 active slots, for UI + Papan Kerja. */
+    var waitingDispatchAccountIds by mutableStateOf<List<String>>(emptyList())
+        private set
     var errorMessage by mutableStateOf<String?>(null)
         private set
 
@@ -152,8 +155,10 @@ internal class GroupRoom(
     private var sendJob: Job? = null
     private val activeDispatchJobs = CopyOnWriteArrayList<Job>()
     private val accountMutexes = ConcurrentHashMap<String, Mutex>()
-    // Hemat RAM: at most two tagged accounts have a live WebView turn at once;
-    // further tagged accounts queue instead of all waking together.
+    // 1.9.8 (Fatih: maksimal 3 siap, aksi antre): at most three tagged
+    // active-group accounts are awake/ready, but heavy dispatch actions
+    // run one at a time so the system stays light; the queue advances
+    // automatically as each action finishes/hands off/times out.
     private val dispatchSemaphore = Semaphore(MAX_PARALLEL_DISPATCH)
     // Generation + per-turn tokens (audit B9/B15): cancelling bumps the
     // generation and clears the token registry, so a stale job's `finally`
@@ -162,6 +167,9 @@ internal class GroupRoom(
     private val dispatchGeneration = AtomicLong(0L)
     private val turnTokenSeq = AtomicLong(0L)
     private val activeTurnAccount = ConcurrentHashMap<Long, String>()
+    /** Tokens that actually hold a max-3 slot (others are queued). */
+    private val runningTurnTokens: MutableSet<Long> =
+        ConcurrentHashMap.newKeySet()
     private val turnStatus = ConcurrentHashMap<Long, String>()
     private val turnJobs = ConcurrentHashMap<Long, Job>()
     private val cancelledTurnTokens: MutableSet<Long> = ConcurrentHashMap.newKeySet()
@@ -677,6 +685,8 @@ internal class GroupRoom(
         turnStatus.clear()
         dispatchStatus = null
         activeDispatchAccountIds = emptySet()
+        waitingDispatchAccountIds = emptyList()
+        runningTurnTokens.clear()
     }
 
     /** Cancel only the given accounts' turns; other members keep running. */
@@ -1274,22 +1284,38 @@ internal class GroupRoom(
     }
 
     private fun publishAggregateStatus() {
-        val activeIds = activeTurnAccount.values.toSet()
-        activeDispatchAccountIds = activeIds
-        val activeMembers = members.filter { it.account.id in activeIds }
-        dispatchStatus = when (activeMembers.size) {
-            0 -> null
-            1 -> {
-                val only = activeMembers.first()
-                val token = activeTurnAccount.entries
-                    .filter { it.value == only.account.id }
-                    .maxOfOrNull { it.key }
-                (token?.let { turnStatus[it] }) ?: "${only.account.label} sedang menjawab..."
-            }
-            else -> {
-                val names = activeMembers.joinToString(", ") { it.account.label }
-                "Berjalan paralel (${activeMembers.size} akun): $names"
-            }
+        // 1.9.8: active = holding one of the max-3 slots; the rest are a
+        // visible FIFO queue that advances automatically on completion,
+        // handoff, or blocker workaround forwarding.
+        val runningIds = runningTurnTokens
+            .mapNotNull { activeTurnAccount[it] }
+            .distinct()
+        val queuedIds = activeTurnAccount.entries
+            .filter { it.key !in runningTurnTokens }
+            .sortedBy { it.key }
+            .map { it.value }
+            .distinct()
+            .filter { it !in runningIds }
+        val plan = WakeQueuePolicy.plan(
+            runningAccountIds = runningIds,
+            queuedAccountIds = queuedIds,
+            activeGroupMemberIds = members.map { it.account.id }.toSet()
+        )
+        activeDispatchAccountIds = plan.activeAccountIds.toSet()
+        waitingDispatchAccountIds = plan.waiting.map { it.accountId }
+        val labelOf = { accountId: String ->
+            members.firstOrNull { it.account.id == accountId }
+                ?.account?.label ?: accountId
+        }
+        dispatchStatus = if (plan.activeAccountIds.isEmpty() &&
+            plan.waiting.isEmpty()
+        ) {
+            null
+        } else {
+            WakeQueuePolicy.summaryText(
+                activeLabels = plan.activeAccountIds.map(labelOf),
+                waitingLabels = waitingDispatchAccountIds.map(labelOf)
+            )
         }
     }
 
@@ -1478,6 +1504,14 @@ internal class GroupRoom(
                                     )
                                     dispatchSemaphore.acquire()
                                     permitAcquired = true
+                                    runningTurnTokens.add(token)
+                                    withContext(Dispatchers.Main) {
+                                        if (generation ==
+                                            dispatchGeneration.get()
+                                        ) {
+                                            publishAggregateStatus()
+                                        }
+                                    }
                                     try {
                                         val stillMember = groups
                                             .firstOrNull { it.id == activeConfig.groupId }
@@ -1717,6 +1751,7 @@ internal class GroupRoom(
                                 // Remove ONLY this turn's token. If cancel
                                 // already cleared the registry, this is a
                                 // no-op and cannot touch a newer turn.
+                                runningTurnTokens.remove(token)
                                 val wasActive = activeTurnAccount.remove(token) != null
                                 turnStatus.remove(token)
                                 turnJobs.remove(token)
@@ -1755,7 +1790,7 @@ internal class GroupRoom(
 }
 
 private const val MAX_AGENT_RELAY_DEPTH = 4
-private const val MAX_PARALLEL_DISPATCH = 2
+private const val MAX_PARALLEL_DISPATCH = WakeQueuePolicy.MAX_PARALLEL_ACTION
 private const val GROUP_REPLY_STABLE_MS = 10_000L
 private const val CALL_REPLY_STABLE_MS = 2_500L
 private val EVERYONE_MENTION = Regex("(?i)(?<![\\p{L}\\p{N}_@])@(semua|all|everyone)(?![\\p{L}\\p{N}_])")

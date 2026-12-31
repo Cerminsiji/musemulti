@@ -636,7 +636,10 @@ fun WebViewWorkspaceScreen(
                         }
                     }
                 }
-            } else if (showBlankOverlay || loadProgress in 1..99) {
+            } else if (showBlankOverlay || loadProgress in 1..99 ||
+                com.museai.container.RendererRecoveryPolicy
+                    .isFailedText(recoveryStatus)
+            ) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -652,28 +655,47 @@ fun WebViewWorkspaceScreen(
                         textColor = MuseColors.WorkspaceTextPrimary
                     )
                     Spacer(modifier = Modifier.height(14.dp))
-                    Surface(
-                        onClick = onManualReload,
-                        shape = CircleShape,
-                        color = MuseColors.Accent
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(
-                                horizontal = 16.dp, vertical = 11.dp
-                            ),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Surface(
+                            onClick = onManualReload,
+                            shape = CircleShape,
+                            color = MuseColors.Accent
                         ) {
-                            Icon(
-                                Icons.Rounded.Refresh,
-                                contentDescription = null,
-                                tint = androidx.compose.ui.graphics.Color.White,
-                                modifier = Modifier.size(17.dp)
-                            )
+                            Row(
+                                modifier = Modifier.padding(
+                                    horizontal = 16.dp, vertical = 11.dp
+                                ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    tint = androidx.compose.ui.graphics.Color.White,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Text(
+                                    "Muat ulang manual",
+                                    color = androidx.compose.ui.graphics.Color.White,
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                        }
+                        // 1.9.8: always a way out when recovery fails,
+                        // instead of a permanent loading overlay.
+                        Surface(
+                            onClick = { latestOnBackToAccounts() },
+                            shape = CircleShape,
+                            color = MuseColors.SurfaceElevated,
+                            border = BorderStroke(1.dp, MuseColors.WorkspaceBorder)
+                        ) {
                             Text(
-                                "Muat ulang manual",
-                                color = androidx.compose.ui.graphics.Color.White,
-                                style = MaterialTheme.typography.labelLarge
+                                "Kembali ke Akun",
+                                color = MuseColors.WorkspaceTextPrimary,
+                                style = MaterialTheme.typography.labelLarge,
+                                modifier = Modifier.padding(
+                                    horizontal = 16.dp, vertical = 11.dp
+                                )
                             )
                         }
                     }

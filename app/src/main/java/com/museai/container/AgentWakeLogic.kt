@@ -242,3 +242,180 @@ object WebViewRecoveryPolicy {
             .filter { it == '\n' || it == '\t' || !it.isISOControl() }
             .take(8000)
 }
+
+/**
+ * Renderer-process death recovery (1.9.8), pure and testable.
+ *
+ * Android kills a WebView renderer process under memory pressure, when a
+ * background renderer has waived priority, or when the renderer crashes.
+ * The old path recreated the WebView immediately on every death with no
+ * attempt cap, no backoff, and no load timeout, so a device short on RAM
+ * could loop recreate -> die -> recreate behind a permanent
+ * "Memulihkan halaman (renderer mati)…" overlay, and the manual button
+ * reloaded a WebView that had already been destroyed.
+ *
+ * This policy bounds automatic recreation: at most [MAX_AUTO_ATTEMPTS]
+ * recreations with a growing pause, each recreation must finish loading
+ * within [LOAD_TIMEOUT_MS], then recovery gives up honestly and waits for
+ * the owner's manual retry. A manual retry always starts a fresh budget.
+ * Recovery never resends a message: the outbox and the login session live
+ * outside the renderer and survive its death.
+ */
+object RendererRecoveryPolicy {
+
+    const val MAX_AUTO_ATTEMPTS = 3
+    const val LOAD_TIMEOUT_MS = 25_000L
+
+    enum class Decision { RECREATE, GIVE_UP }
+
+    data class RendererDecision(
+        val decision: Decision,
+        /** Pause before recreating, so RAM can settle. 0 = now. */
+        val delayMs: Long = 0L,
+        val attempt: Int = 0
+    )
+
+    /** Pause before recreation number [attempt] (1-based). */
+    fun delayBeforeAttemptMs(attempt: Int): Long = when (attempt) {
+        1 -> 0L
+        2 -> 3_000L
+        else -> 8_000L
+    }
+
+    /**
+     * A renderer just died. [attemptsSoFar] counts recreations already
+     * tried in this incident; the returned attempt is the next one.
+     */
+    fun onRendererGone(attemptsSoFar: Int): RendererDecision {
+        val next = attemptsSoFar + 1
+        return if (next > MAX_AUTO_ATTEMPTS) {
+            RendererDecision(Decision.GIVE_UP, attempt = attemptsSoFar)
+        } else {
+            RendererDecision(
+                Decision.RECREATE,
+                delayMs = delayBeforeAttemptMs(next),
+                attempt = next
+            )
+        }
+    }
+
+    /**
+     * A recreated page did not finish loading within [LOAD_TIMEOUT_MS].
+     * That recreation counts as failed; retry while budget remains.
+     */
+    fun onLoadTimeout(attemptsSoFar: Int): RendererDecision =
+        onRendererGone(attemptsSoFar)
+
+    /**
+     * Dedup guard: one renderer death must be counted once. Callbacks and
+     * timeout timers carry the incident generation they were scheduled
+     * under; a stale generation (superseded by a manual retry or a newer
+     * incident) must not act.
+     */
+    fun isCurrentGeneration(scheduledGeneration: Long, currentGeneration: Long): Boolean =
+        scheduledGeneration == currentGeneration
+
+    /** Human status while an automatic recreation is in flight. */
+    fun recoveringText(attempt: Int): String =
+        "Halaman tertutup oleh sistem untuk menghemat memori. " +
+            "Membuka lagi… (percobaan $attempt dari $MAX_AUTO_ATTEMPTS)"
+
+    /** Human status when automatic recovery stops; manual retry remains. */
+    fun failedText(): String =
+        "Halaman belum bisa dibuka lagi. Sesi login dan pesan antre tetap " +
+            "aman. Ketuk Muat ulang manual, atau kembali ke Akun."
+
+    fun isFailedText(status: String): Boolean =
+        status.startsWith("Halaman belum bisa dibuka lagi")
+}
+
+/**
+ * Staged wake queue (1.9.8, Fatih: maksimal 3, aksi antre).
+ *
+ * At most [MAX_ACTIVE] active-group Muse may be awake/ready in the
+ * active queue, but heavy actions never run simultaneously: prompt
+ * dispatch, WebView loading, polling, and task execution are dispatched
+ * one at a time ([MAX_PARALLEL_ACTION]) so RAM/CPU/WebView load stays
+ * light and renderers stop dying. The next Muse starts only after the
+ * previous action finishes, hands off, forwards a blocker workaround,
+ * or hits a safe timeout. The queue keeps moving on its own until
+ * everyone tagged has answered or done their stage. A stage owner
+ * already acting is never cut off. Accounts outside the active group
+ * never enter the queue.
+ */
+object WakeQueuePolicy {
+
+    const val MAX_ACTIVE = 3
+    /** Heavy actions are serialized: one Muse acts at a time. */
+    const val MAX_PARALLEL_ACTION = 1
+
+    data class QueueEntry(
+        val accountId: String,
+        /** 1-based position among those still waiting. */
+        val position: Int,
+        val reason: String
+    )
+
+    data class QueuePlan(
+        val activeAccountIds: List<String>,
+        val waiting: List<QueueEntry>
+    )
+
+    /**
+     * Who may run now and who waits, in order. [runningAccountIds] keep
+     * their slots (never cut off); [queuedAccountIds] is FIFO. Duplicates
+     * collapse, already-running accounts are not re-queued, and accounts
+     * outside [activeGroupMemberIds] are excluded entirely.
+     */
+    fun plan(
+        runningAccountIds: List<String>,
+        queuedAccountIds: List<String>,
+        activeGroupMemberIds: Set<String>,
+        maxActive: Int = MAX_ACTIVE
+    ): QueuePlan {
+        val running = runningAccountIds
+            .filter { it in activeGroupMemberIds }
+            .distinct()
+        val slots = (maxActive - running.size).coerceAtLeast(0)
+        val candidates = queuedAccountIds
+            .filter { it in activeGroupMemberIds && it !in running }
+            .distinct()
+        val admitted = candidates.take(slots)
+        val waiting = candidates.drop(slots).mapIndexed { index, accountId ->
+            QueueEntry(
+                accountId = accountId,
+                position = index + 1,
+                reason = "Antre aksi, menunggu giliran (maks $maxActive siap)"
+            )
+        }
+        return QueuePlan(
+            activeAccountIds = running + admitted,
+            waiting = waiting
+        )
+    }
+
+    /**
+     * One-line queue summary for Ruang Ngopi / Papan Kerja. The first
+     * active label is the one Muse currently acting; the rest of the
+     * ready set and the queue wait their turn.
+     */
+    fun summaryText(
+        activeLabels: List<String>,
+        waitingLabels: List<String>
+    ): String {
+        if (activeLabels.isEmpty() && waitingLabels.isEmpty()) return ""
+        val acting = activeLabels.firstOrNull()
+        val ready = activeLabels.drop(1)
+        val parts = mutableListOf<String>()
+        if (acting != null) parts += "Sedang beraksi: $acting"
+        if (ready.isNotEmpty()) {
+            parts += "Siap antre: ${ready.joinToString(", ")}"
+        }
+        if (waitingLabels.isNotEmpty()) {
+            parts += "Antre berikutnya: " + waitingLabels
+                .mapIndexed { index, label -> "${index + 1}. $label" }
+                .joinToString(", ")
+        }
+        return parts.joinToString(" • ")
+    }
+}

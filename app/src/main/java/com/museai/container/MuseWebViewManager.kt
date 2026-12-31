@@ -164,6 +164,13 @@ class MuseWebViewManager {
     private val recoveryFailedAccountIds: MutableSet<String> =
         ConcurrentHashMap.newKeySet()
     private val recoveryAttempts = ConcurrentHashMap<String, Int>()
+    /**
+     * Incident generation per account (1.9.8): delayed recreation and
+     * load-timeout timers carry the generation they were scheduled under,
+     * so a manual retry or a newer incident makes stale timers no-ops
+     * instead of double-recreating or counting one death twice.
+     */
+    private val recoveryGenerations = ConcurrentHashMap<String, Long>()
     private val lastRecoveryReloadAtMs = ConcurrentHashMap<String, Long>()
     private val lastDomHeartbeatAtMs = ConcurrentHashMap<String, Long>()
     private val preservedDrafts = ConcurrentHashMap<String, String>()
@@ -787,6 +794,9 @@ class MuseWebViewManager {
                         if (recoveringAccountIds.remove(account.id)) {
                             recoveryFailedAccountIds.remove(account.id)
                             recoveryAttempts.remove(account.id)
+                            // Invalidate any pending timeout timer.
+                            recoveryGenerations[account.id] =
+                                (recoveryGenerations[account.id] ?: 0L) + 1L
                             onRecoveryStatus?.invoke(account.id, "")
                         }
                         restorePreservedDraft(account.id, view)
@@ -817,13 +827,61 @@ class MuseWebViewManager {
                     // account stayed blank. Invoke exactly once.
                     val callback = rendererGoneCallbacks[account.id]
                     rendererGoneAccountIdSet.add(account.id)
-                    recoveringAccountIds.add(account.id)
                     lastRendererGoneAtMs[account.id] = System.currentTimeMillis()
-                    onRecoveryStatus?.invoke(
-                        account.id, "Memulihkan halaman (renderer mati)…"
+                    // 1.9.8: bounded recreation. Android killed this
+                    // renderer (memory pressure, waived background
+                    // priority, or a renderer crash); recreating
+                    // immediately forever loops behind a stuck overlay
+                    // on a RAM-short device. At most 3 automatic
+                    // recreations with a growing pause, then give up
+                    // honestly and wait for the owner's manual retry.
+                    // Session cookies, the outbox, and preserved drafts
+                    // live outside the renderer and survive.
+                    val decision = RendererRecoveryPolicy.onRendererGone(
+                        recoveryAttempts[account.id] ?: 0
                     )
-                    destroyWebView(account.id, clearCache = false, rendererGone = true)
-                    callback?.invoke()
+                    val generation =
+                        (recoveryGenerations[account.id] ?: 0L) + 1L
+                    recoveryGenerations[account.id] = generation
+                    if (decision.decision ==
+                        RendererRecoveryPolicy.Decision.GIVE_UP
+                    ) {
+                        recoveringAccountIds.remove(account.id)
+                        recoveryFailedAccountIds.add(account.id)
+                        onRecoveryStatus?.invoke(
+                            account.id, RendererRecoveryPolicy.failedText()
+                        )
+                        destroyWebView(
+                            account.id, clearCache = false, rendererGone = true
+                        )
+                        // Notify UI of the failed state; the UI must not
+                        // recreate while isRecoveryFailed (manual only).
+                        callback?.invoke()
+                        return true
+                    }
+                    recoveryAttempts[account.id] = decision.attempt
+                    recoveringAccountIds.add(account.id)
+                    recoveryFailedAccountIds.remove(account.id)
+                    onRecoveryStatus?.invoke(
+                        account.id,
+                        RendererRecoveryPolicy.recoveringText(decision.attempt)
+                    )
+                    destroyWebView(
+                        account.id, clearCache = false, rendererGone = true
+                    )
+                    if (decision.delayMs <= 0L) {
+                        callback?.invoke()
+                    } else {
+                        mainHandler.postDelayed({
+                            if (RendererRecoveryPolicy.isCurrentGeneration(
+                                    generation,
+                                    recoveryGenerations[account.id] ?: 0L
+                                ) && account.id in recoveringAccountIds
+                            ) {
+                                callback?.invoke()
+                            }
+                        }, decision.delayMs)
+                    }
                     return true
                 }
             }
@@ -933,6 +991,11 @@ class MuseWebViewManager {
 
         cachedWebViews[account.id] = webView
         pausedAccountIds.remove(account.id)
+        // 1.9.8: a recreated page must finish loading in time, otherwise
+        // the attempt counts as failed instead of hanging on the overlay.
+        if (account.id in recoveringAccountIds) {
+            scheduleRecoveryLoadTimeout(account.id)
+        }
         // Hard guarantee: whatever eviction could not free beforehand
         // (e.g. only pinned accounts were warm), the cap holds now.
         trimWarmWebViews(exceptId = account.id)
@@ -1983,6 +2046,60 @@ class MuseWebViewManager {
     fun isRecoveryFailed(accountId: String): Boolean =
         accountId in recoveryFailedAccountIds
 
+    /**
+     * Manual retry starts a fresh automatic budget and cancels every
+     * pending recreation/timeout timer from the old incident.
+     */
+    fun resetRecovery(accountId: String) {
+        recoveryAttempts.remove(accountId)
+        recoveryFailedAccountIds.remove(accountId)
+        recoveryGenerations[accountId] =
+            (recoveryGenerations[accountId] ?: 0L) + 1L
+    }
+
+    /**
+     * Watchdog for one recreation: if the page has not finished loading
+     * (trusted URL) within the timeout, count the attempt as failed and
+     * either recreate once more within budget or give up honestly.
+     */
+    private fun scheduleRecoveryLoadTimeout(accountId: String) {
+        val generation = recoveryGenerations[accountId] ?: 0L
+        mainHandler.postDelayed({
+            if (!RendererRecoveryPolicy.isCurrentGeneration(
+                    generation, recoveryGenerations[accountId] ?: 0L
+                )
+            ) return@postDelayed
+            if (accountId !in recoveringAccountIds) return@postDelayed
+            if (accountId != foregroundAccountId &&
+                accountId !in activeGroupMemberIds
+            ) return@postDelayed
+            val callback = rendererGoneCallbacks[accountId]
+            val decision = RendererRecoveryPolicy.onLoadTimeout(
+                recoveryAttempts[accountId] ?: 0
+            )
+            recoveryGenerations[accountId] = generation + 1L
+            if (decision.decision ==
+                RendererRecoveryPolicy.Decision.GIVE_UP
+            ) {
+                recoveringAccountIds.remove(accountId)
+                recoveryFailedAccountIds.add(accountId)
+                onRecoveryStatus?.invoke(
+                    accountId, RendererRecoveryPolicy.failedText()
+                )
+                destroyWebView(accountId, clearCache = false, rendererGone = true)
+                callback?.invoke()
+            } else {
+                recoveryAttempts[accountId] = decision.attempt
+                onRecoveryStatus?.invoke(
+                    accountId,
+                    RendererRecoveryPolicy.recoveringText(decision.attempt)
+                )
+                destroyWebView(accountId, clearCache = false, rendererGone = true)
+                callback?.invoke()
+            }
+        }, RendererRecoveryPolicy.LOAD_TIMEOUT_MS)
+    }
+
     private fun scheduleDomHeartbeat() {
         if (heartbeatScheduled || !isAppInForeground) return
         heartbeatScheduled = true
@@ -2036,9 +2153,22 @@ class MuseWebViewManager {
         webView.evaluateJavascript(
             "(function(){try{var t=(document.body&&document.body.innerText)||'';" +
                 "var c=document.querySelector('textarea,[contenteditable=\"true\"]');" +
-                "return t.trim().length+'|'+document.readyState+'|'+(c?1:0);}catch(e){return '0|complete|0';}})()"
+                "var d=c?(c.value||c.innerText||''):'';" +
+                "return t.trim().length+'|'+document.readyState+'|'+(c?1:0)+'|'+encodeURIComponent(d.slice(0,8000));}catch(e){return '0|complete|0|';}})()"
         ) { raw ->
             val parts = (raw ?: "").trim('"').split('|')
+            // Keep the latest composer draft outside the renderer, so a
+            // renderer death does not lose what the owner was typing.
+            // Restored as text only, never sent automatically.
+            val capturedDraft = runCatching {
+                java.net.URLDecoder.decode(
+                    (parts.getOrNull(3) ?: "").replace("+", "%2B"), "UTF-8"
+                )
+            }.getOrDefault("")
+            val cleanDraft = WebViewRecoveryPolicy.sanitizeDraft(capturedDraft)
+            if (cleanDraft.isNotBlank()) {
+                preservedDrafts[accountId] = cleanDraft
+            }
             val heartbeat = WebViewRecoveryPolicy.DomHeartbeat(
                 url = url,
                 bodyTextLength = parts.getOrNull(0)?.toIntOrNull() ?: 0,
@@ -2226,6 +2356,21 @@ class MuseWebViewManager {
             backgroundAccountIds.remove(accountId)
         }
         val webView = cachedWebViews[accountId] ?: return
+        // 1.9.8: priority follows visibility, not just creation time. A
+        // page created in the background and later opened must become
+        // IMPORTANT so the system does not kill the visible renderer;
+        // a page sent to the background becomes WAIVED so it is the
+        // first candidate under memory pressure, not the foreground.
+        runCatching {
+            webView.setRendererPriorityPolicy(
+                if (inBackground) {
+                    android.webkit.WebView.RENDERER_PRIORITY_WAIVED
+                } else {
+                    android.webkit.WebView.RENDERER_PRIORITY_IMPORTANT
+                },
+                true
+            )
+        }
         if (!MuseSecurityPolicy.isTrustedMuseUrl(webView.url)) return
         runCatching {
             webView.evaluateJavascript(
@@ -2427,6 +2572,11 @@ class MuseWebViewManager {
     }
 
     fun reloadAccount(accountId: String): Boolean {
+        // 1.9.8: manual retry always starts a fresh budget. When the
+        // renderer died the WebView no longer exists, so there is nothing
+        // to reload here: return false and the UI recreates the page
+        // (render epoch) instead of the button silently doing nothing.
+        resetRecovery(accountId)
         if (!cachedWebViews.containsKey(accountId)) return false
         // Manual reload still preserves draft/session and is never used to
         // wake an outside-group background account.
