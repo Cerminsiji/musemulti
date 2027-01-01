@@ -30,6 +30,12 @@ gradle.buildFinished {
             if (!message.isNullOrBlank()) {
                 println("::error::BUILDFAIL ${cause.javaClass.simpleName}: $message")
             }
+            cause.suppressed.forEach { suppressed ->
+                val sm = suppressed.message?.replace("\n", " | ")?.take(900)
+                if (!sm.isNullOrBlank()) {
+                    println("::error::BUILDFAIL-SUPPRESSED ${suppressed.javaClass.simpleName}: $sm")
+                }
+            }
             cause = cause.cause
             depth++
         }
