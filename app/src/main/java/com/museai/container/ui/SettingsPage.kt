@@ -666,6 +666,26 @@ fun SettingsPage(
                         HorizontalDivider(color = MuseColors.BorderSubtle)
                         SettingsToggleRow(
                             icon = Icons.Rounded.Lock,
+                            title = "Sertakan cookie sesi login akun",
+                            subtitle = "Opt-in per ekspor. File berisi sesi login: siapa pun dengan file + passphrase dapat masuk akun. Wajib terenkripsi, passphrase min. 12 karakter.",
+                            checked = backupIncludeSessionCookies,
+                            onCheckedChange =
+                                onToggleBackupIncludeSessionCookies
+                        )
+                        if (backupIncludeSessionCookies) {
+                            Text(
+                                "Cookie sesi dipulihkan tanpa login ulang " +
+                                    "bila server masih menerimanya; cookie " +
+                                    "bisa kedaluwarsa atau dicabut server. " +
+                                    "Password tidak pernah disimpan aplikasi, " +
+                                    "jadi tidak bisa diambil dari cookie atau " +
+                                    "halaman login.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MuseColors.StatusDangerText
+                            )
+                        }
+                        SettingsToggleRow(
+                            icon = Icons.Rounded.Lock,
                             title = "Enkripsi Backup (AES-GCM)",
                             subtitle = "Ekspor dilindungi passphrase; tanpa passphrase file tidak bisa dibaca",
                             checked = backupEncryptionEnabled,

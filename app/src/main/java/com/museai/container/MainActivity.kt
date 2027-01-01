@@ -778,21 +778,7 @@ class MainActivity : ComponentActivity() {
                         diagnosticsText = buildDiagnosticsText(),
                         onCopyDiagnostics = { copyDiagnostics() },
                         rendererDeadAccountIds = rendererDeadAccountIds,
-                        memberWakeStatuses = buildMap {
-                            putAll(groupRoom.memberWakeStatuses)
-                            putAll(recoveryStatuses)
-                            accounts.forEach { account ->
-                                if (groupRoom.members.none {
-                                        it.account.id == account.id
-                                    }
-                                ) {
-                                    put(
-                                        account.id,
-                                        "Tidur wajib • di luar grup aktif"
-                                    )
-                                }
-                            }
-                        },
+                        memberWakeStatuses = memberWakeStatuses(),
                         groupMemberIds = groupRoom.members
                             .map { it.account.id }
                             .toSet(),
@@ -1184,6 +1170,19 @@ class MainActivity : ComponentActivity() {
         // sleep now (manually opened foreground account exempt).
         val slept = webViewManager.enforceStrictSleep()
         if (slept > 0) warmAccountIds = webViewManager.warmAccountIds
+    }
+
+    private fun memberWakeStatuses(): Map<String, String> {
+        val result = mutableMapOf<String, String>()
+        result.putAll(groupRoom.memberWakeStatuses)
+        result.putAll(recoveryStatuses)
+        val memberIds = groupRoom.members.map { it.account.id }.toSet()
+        accounts.forEach { account ->
+            if (account.id !in memberIds) {
+                result[account.id] = "Tidur wajib • di luar grup aktif"
+            }
+        }
+        return result
     }
 
     private fun refreshGroupRoom() {
