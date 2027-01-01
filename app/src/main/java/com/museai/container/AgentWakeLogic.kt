@@ -128,7 +128,7 @@ object WakePolicy {
         accountId !in activeGroupMemberIds ->
             "Tidur wajib • di luar grup aktif"
         accountId in leaseAccountIds ->
-            "Aktif • wake lease tugas grup aktif"
+            "Aktif mengerjakan tugas grup"
         isWarm -> "Aktif • anggota grup aktif"
         else -> "Antre bangun • anggota grup aktif"
     }
@@ -505,6 +505,20 @@ object EcoModePolicy {
         if (!state.active) "" else
             "Mode hemat aktif (${state.reason}): WebView hangat maks " +
                 "${state.maxWarmWebViews}, polling diperlambat"
+
+    /**
+     * 1.9.13: eco capacity reaches the queue. Warm cap 2 means at
+     * most 2 ready (1 acting + 1 ready), never a banner claiming 3
+     * ready/jalan while RAM only allows 2 warm.
+     */
+    fun readyCapacity(state: EcoState): Int =
+        minOf(WakeQueuePolicy.MAX_ACTIVE, state.maxWarmWebViews)
+            .coerceAtLeast(1)
+
+    /** Short eco note for the queue banner, not a composer paragraph. */
+    fun shortLabel(state: EcoState): String =
+        if (!state.active) "" else
+            "mode hemat maks ${readyCapacity(state)} siap"
 }
 
 /** Queue priority (1.9.9): blocker, stage owner, deadline, then FIFO. */

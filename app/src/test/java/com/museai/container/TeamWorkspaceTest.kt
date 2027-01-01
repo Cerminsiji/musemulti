@@ -216,11 +216,16 @@ class TeamWorkspaceTest {
             TeamTaskStatus.RUNNING,
             state.tasks.first { it.stageIndex == 2 }.status
         )
-        // Handoff changes owner and is audited.
+        // 1.9.13: handoff pending until recipient accepts.
         val stage3 = state.tasks.first { it.stageIndex == 2 }
+        val oldOwner = stage3.ownerAccountId
         state = TeamLogic.handoffTask(state, stage3.id, "a3", "Muse 3", "Muse 2")
+        assertEquals(oldOwner, state.tasks.first { it.id == stage3.id }.ownerAccountId)
+        assertEquals("a3", state.tasks.first { it.id == stage3.id }.handoffToAccountId)
+        assertTrue(state.audit.any { it.action == "Handoff menunggu penerimaan" })
+        state = TeamLogic.acceptHandoff(state, stage3.id, "a3", "Muse 3")
         assertEquals("a3", state.tasks.first { it.id == stage3.id }.ownerAccountId)
-        assertTrue(state.audit.any { it.action == "Handoff tugas" })
+        assertTrue(state.audit.any { it.action == "Receipt handoff diterima" })
     }
 
     @Test fun eachClaudeEditsOnlyOwnStage() {

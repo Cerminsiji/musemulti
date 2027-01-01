@@ -65,10 +65,9 @@ import com.museai.container.TeamTask
 import com.museai.container.TeamRoleCard
 import com.museai.container.TeamTaskStatus
 import com.museai.container.TeamWorkspaceStore
+import com.museai.container.HandoffPolicy
 import com.museai.container.HeldWake
 import com.museai.container.OutboxStatus
-import com.museai.container.MuseNetworkLogic
-import com.museai.container.NetworkLinkStatus
 import com.museai.container.SkillCatalog
 import com.museai.container.Warkop196Logic
 import com.museai.container.WarkopGroup
@@ -754,200 +753,6 @@ private fun Warkop196Section(
 
 
 @Composable
-private fun MuseNetworkSection(
-    store: TeamWorkspaceStore,
-    activeGroupId: String,
-    memberAccounts: List<MuseAccount>,
-    accountLabels: Map<String, String>,
-    toast: (String) -> Unit
-) {
-    val state = store.state
-    val clipboard = LocalClipboardManager.current
-    val optIn = activeGroupId in state.networkOptInGroups
-    val links = state.networkLinks.filter { it.groupId == activeGroupId }
-    val blockers = state.tasks.filter {
-        it.groupId == activeGroupId &&
-            it.status == TeamTaskStatus.BLOCKER
-    }
-    var receiptText by remember { mutableStateOf("") }
-    Card {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    "Muse Network antar anggota grup",
-                    fontWeight = FontWeight.Bold, fontSize = 13.sp,
-                    color = MuseColors.TextPrimary
-                )
-                Text(
-                    "Antisipasi blocker: diskusi antar Muse grup aktif. " +
-                        "Aplikasi tidak bisa membuat koneksi otomatis; " +
-                        "persetujuan tetap di pemilik akun. Status di " +
-                        "sini jujur, terhubung hanya bila dikonfirmasi manual.",
-                    fontSize = 11.sp, color = MuseColors.TextSecondary
-                )
-            }
-            Switch(
-                checked = optIn,
-                onCheckedChange = { enabled ->
-                    store.mutate { current ->
-                        var next = MuseNetworkLogic.setOptIn(
-                            current, activeGroupId, enabled
-                        )
-                        if (enabled) {
-                            next = MuseNetworkLogic.ensurePairCards(
-                                next, activeGroupId,
-                                memberAccounts.map { it.id to it.label }
-                            )
-                        }
-                        next
-                    }
-                    toast(
-                        if (enabled) {
-                            "Muse Network grup ini opt-in; kartu pasangan disiapkan"
-                        } else {
-                            "Muse Network grup ini dimatikan"
-                        }
-                    )
-                }
-            )
-        }
-        Text(
-            MuseNetworkLogic.CONNECTION_CHECKLIST,
-            fontSize = 10.sp, color = MuseColors.TextMuted
-        )
-        if (!optIn) return@Card
-        if (links.isEmpty()) {
-            SmallButton("Siapkan kartu pasangan") {
-                store.mutate {
-                    MuseNetworkLogic.ensurePairCards(
-                        it, activeGroupId,
-                        memberAccounts.map { a -> a.id to a.label }
-                    )
-                }
-            }
-        }
-        links.forEach { link ->
-            Spacer(Modifier.height(6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "${link.accountALabel} ↔ ${link.accountBLabel}",
-                    fontWeight = FontWeight.Bold, fontSize = 12.sp,
-                    color = MuseColors.TextPrimary,
-                    modifier = Modifier.weight(1f)
-                )
-                StatusPill(
-                    link.status.label,
-                    ok = link.status ==
-                        NetworkLinkStatus.CONNECTED_CONFIRMED
-                )
-            }
-            if (link.lastReceiptText.isNotBlank()) {
-                Text(
-                    "Receipt diskusi: ${link.lastReceiptText}",
-                    fontSize = 11.sp, color = MuseColors.TextSecondary
-                )
-            }
-            Row(
-                Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                SmallButton("Siapkan undangan") {
-                    clipboard.setText(
-                        AnnotatedString(
-                            MuseNetworkLogic.invitationText(link, "grup ini")
-                        )
-                    )
-                    store.mutate {
-                        MuseNetworkLogic.setLinkStatus(
-                            it, link.id,
-                            NetworkLinkStatus.INVITE_PREPARED
-                        )
-                    }
-                    toast("Teks undangan tersalin; kirim lewat Muse Network")
-                }
-                SmallButton("Menunggu persetujuan") {
-                    store.mutate {
-                        MuseNetworkLogic.setLinkStatus(
-                            it, link.id,
-                            NetworkLinkStatus.WAITING_APPROVAL
-                        )
-                    }
-                }
-                SmallButton("Tarik (withdrawal)") {
-                    store.mutate {
-                        MuseNetworkLogic.setLinkStatus(
-                            it, link.id, NetworkLinkStatus.WITHDRAWN
-                        )
-                    }
-                    toast("Koneksi ditandai ditarik; paket lama tidak dipakai lagi")
-                }
-                SmallButton("Konfirmasi terhubung") {
-                    store.mutate {
-                        MuseNetworkLogic.setLinkStatus(
-                            it, link.id,
-                            NetworkLinkStatus.CONNECTED_CONFIRMED
-                        )
-                    }
-                    toast("Ditandai terhubung berdasarkan konfirmasi manual")
-                }
-            }
-            blockers.forEach { task ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "⛔ ${task.title}",
-                        fontSize = 11.sp, color = MuseColors.TextPrimary,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1, overflow = TextOverflow.Ellipsis
-                    )
-                    SmallButton("Paket diskusi blocker") {
-                        clipboard.setText(
-                            AnnotatedString(
-                                MuseNetworkLogic.blockerPacket(
-                                    store.state, task, accountLabels
-                                )
-                            )
-                        )
-                        toast(
-                            "Paket diskusi blocker tersalin untuk " +
-                                "Muse Network"
-                        )
-                    }
-                }
-            }
-        }
-        if (links.isNotEmpty() && blockers.isNotEmpty()) {
-            Spacer(Modifier.height(6.dp))
-            OutlinedTextField(
-                value = receiptText,
-                onValueChange = { receiptText = it },
-                label = {
-                    Text("Hasil diskusi / keputusan dari Muse Network")
-                },
-                modifier = Modifier.fillMaxWidth(), singleLine = false
-            )
-            SmallButton("Catat receipt + jadikan keputusan aktif") {
-                val link = links.first()
-                val task = blockers.first()
-                if (receiptText.isBlank()) {
-                    toast("Isi hasil diskusi dulu")
-                } else {
-                    store.mutate {
-                        MuseNetworkLogic.recordDiscussionReceipt(
-                            it, link.id, task, receiptText,
-                            decisionTitle = receiptText.lineSequence()
-                                .firstOrNull()?.take(90) ?: ""
-                        )
-                    }
-                    receiptText = ""
-                    toast("Receipt tercatat; keputusan aktif diperbarui")
-                }
-            }
-        }
-    }
-}
-
-
-@Composable
 private fun SourceUpdatesSection(
     store: TeamWorkspaceStore,
     activeGroupId: String
@@ -1039,7 +844,7 @@ private fun RoleCardsSection(
                 )
                 if ((card?.heartbeatAtEpochMs ?: 0L) > 0L) {
                     Text(
-                        "Heartbeat papan: ${fmtDate(card!!.heartbeatAtEpochMs)}",
+                        "Update terakhir: ${fmtDate(card!!.heartbeatAtEpochMs)}",
                         fontSize = 10.sp, color = MuseColors.TextMuted
                     )
                 }
@@ -1047,7 +852,10 @@ private fun RoleCardsSection(
                     activeTasks.take(4).forEach { task ->
                         Text(
                             "• [${task.status.label}] ${task.title}" +
-                                " • tenggat ${fmtDate(task.dueAtEpochMs)}",
+                                if (task.dueAtEpochMs > 0L) {
+                                    " • tenggat ${fmtDate(task.dueAtEpochMs)}"
+                                } else "",
+
                             fontSize = 11.sp, color = MuseColors.TextPrimary
                         )
                     }
@@ -1202,14 +1010,28 @@ private fun TasksTab(
     var editing by remember { mutableStateOf<TeamTask?>(null) }
     var historyTaskId by remember { mutableStateOf<String?>(null) }
 
-    val tasks = state.tasks.filter { it.groupId == activeGroupId }
-
-    val unreadNotifs = state.notifications.filter {
-        !it.read && (it.groupId.isBlank() || it.groupId == activeGroupId)
+    // Hide empty placeholder tasks ("Kosong") from every list.
+    val tasks = state.tasks.filter {
+        it.groupId == activeGroupId &&
+            it.title.trim().lowercase() !in setOf("kosong", "-", "")
     }
+
     val blockerTasks = tasks.filter { it.status == TeamTaskStatus.BLOCKER }
+    val pendingConfirmations = state.pendingConfirmations.count {
+        it.groupId == activeGroupId
+    }
+    // One problem, one card: notifications that merely repeat a
+    // blocker task or a pending confirmation are not shown again.
+    val unreadNotifs = state.notifications.filter {
+        !it.read && (it.groupId.isBlank() || it.groupId == activeGroupId) &&
+            it.kind != TeamNotifKind.CONFIRMATION &&
+            !(it.kind == TeamNotifKind.BLOCKER &&
+                blockerTasks.any { task -> task.id == it.taskId })
+    }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (unreadNotifs.isNotEmpty() || blockerTasks.isNotEmpty()) {
+        if (unreadNotifs.isNotEmpty() || blockerTasks.isNotEmpty() ||
+            pendingConfirmations > 0
+        ) {
             item {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -1245,6 +1067,12 @@ private fun TasksTab(
                             if (unreadNotifs.isNotEmpty()) {
                                 Spacer(Modifier.size(5.dp))
                                 StatusPill("${unreadNotifs.size} notifikasi")
+                            }
+                            if (pendingConfirmations > 0) {
+                                Spacer(Modifier.size(5.dp))
+                                StatusPill(
+                                    "$pendingConfirmations konfirmasi"
+                                )
                             }
                         }
                         blockerTasks.take(3).forEach { task ->
@@ -1291,11 +1119,6 @@ private fun TasksTab(
             )
         }
         item {
-            MuseNetworkSection(
-                store, activeGroupId, accounts, accountLabels, toast
-            )
-        }
-        item {
             RoleCardsSection(
                 store, accounts, actingAccountId, actingLabel, toast,
                 activeGroupId, warmAccountIds, recoveryStatuses
@@ -1314,7 +1137,9 @@ private fun TasksTab(
                 "Antre → Pending → Dikerjakan → Review → Selesai. " +
                     "Blocker jalur peringatan yang tetap mengalir: " +
                     "pemilik wajib mengerjakan workaround, meneruskan " +
-                    "info, lalu handoff — bukan jalan buntu.",
+                    "info, lalu handoff — bukan jalan buntu. " +
+                    "Diskusi blocker lewat Ruang Ngopi grup lokal ini; " +
+                    "Muse Network resmi hanya lewat aplikasi Muse.",
                 fontSize = 11.sp, color = MuseColors.TextSecondary
             )
         }
@@ -1439,10 +1264,16 @@ private fun TasksTab(
                         )
                     }
                     Text(
-                        "Pemilik: ${accountLabels[task.ownerAccountId] ?: task.ownerAccountId.ifBlank { "-" }}" +
-                            " • Tenggat: ${fmtDate(task.dueAtEpochMs)}" +
-                            "",
-                        fontSize = 11.sp, color = MuseColors.TextSecondary
+                        HandoffPolicy.ownerChainText(task, accountLabels) +
+                            if (task.dueAtEpochMs > 0L) {
+                                "\nTenggat: ${fmtDate(task.dueAtEpochMs)}"
+                            } else "",
+                        fontSize = 11.sp,
+                        color = if (HandoffPolicy.isPending(task)) {
+                            MuseColors.StatusDangerText
+                        } else {
+                            MuseColors.TextSecondary
+                        }
                     )
                     if (task.status == TeamTaskStatus.BLOCKER) {
                         Text(

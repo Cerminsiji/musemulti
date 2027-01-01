@@ -94,7 +94,9 @@ internal class GroupRoom(
     ) -> Boolean = { _, _, _, _, _, _, _, _, _, _ -> true },
     private val releasableHeldProvider:
         (String, Set<String>) -> List<HeldWake> = { _, _ -> emptyList() },
-    private val onHeldReleased: (Set<String>) -> Unit = {}
+    private val onHeldReleased: (Set<String>) -> Unit = {},
+    /** 1.9.13 watchdog: poke/warm one stuck account once. */
+    private val onDispatchWatchdogRecover: (String) -> Unit = {}
 ) {
     var config by mutableStateOf(
         runCatching { spaceClient.loadConfig() }.getOrDefault(SpaceConfig())
@@ -138,6 +140,32 @@ internal class GroupRoom(
         private set
     var dispatchStatus by mutableStateOf<String?>(null)
         private set
+    /** 1.9.13 one queue truth: acting / ready / waiting / failed. */
+    var actingDispatchAccountId by mutableStateOf<String?>(null)
+        private set
+    var readyDispatchAccountIds by mutableStateOf<List<String>>(emptyList())
+        private set
+    var failedDispatchAccountIds by mutableStateOf<List<String>>(emptyList())
+        private set
+    var dispatchStatusButtonText by mutableStateOf("Status")
+        private set
+    var queueCapacity by mutableStateOf(WakeQueuePolicy.MAX_ACTIVE)
+        private set
+    var ecoShortLabel by mutableStateOf("")
+        private set
+    var networkOnline by mutableStateOf(true)
+        private set
+    fun setQueueCapacity(capacity: Int, ecoLabel: String = "") {
+        queueCapacity = capacity.coerceIn(1, WakeQueuePolicy.MAX_ACTIVE)
+        ecoShortLabel = ecoLabel
+        publishAggregateStatus()
+    }
+    fun setNetworkOnline(online: Boolean) {
+        if (networkOnline != online) {
+            networkOnline = online
+            publishAggregateStatus()
+        }
+    }
     var activeDispatchAccountIds by mutableStateOf<Set<String>>(emptySet())
         private set
     /** FIFO queue behind the max-3 active slots, for UI + Papan Kerja. */
@@ -183,6 +211,19 @@ internal class GroupRoom(
     private val turnStatus = ConcurrentHashMap<Long, String>()
     private val turnJobs = ConcurrentHashMap<Long, Job>()
     private val cancelledTurnTokens: MutableSet<Long> = ConcurrentHashMap.newKeySet()
+    /** 1.9.13 watchdog heartbeat per live turn token. */
+    private data class TurnRecord(
+        val accountId: String,
+        val label: String,
+        val startedAtEpochMs: Long,
+        @Volatile var lastProgressAtEpochMs: Long,
+        @Volatile var recoveryAttemptedAtEpochMs: Long = 0L,
+        @Volatile var detail: String = ""
+    )
+    private val turnRecords = ConcurrentHashMap<Long, TurnRecord>()
+    /** Failed turns stay visible until the account turns again. */
+    private val failedTurns = ConcurrentHashMap<String, QueueTruthPolicy.Turn>()
+    private var watchdogJob: Job? = null
     // Dedup of agent replies already posted for a root message (audit B14).
     private val postedReplyKeys: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val suppressUnreadUntilMs = ConcurrentHashMap<String, Long>()
@@ -693,7 +734,15 @@ internal class GroupRoom(
         jobs.forEach { it.cancel() }
         activeTurnAccount.clear()
         turnStatus.clear()
+        turnRecords.clear()
+        failedTurns.clear()
+        watchdogJob?.cancel()
+        watchdogJob = null
         dispatchStatus = null
+        actingDispatchAccountId = null
+        readyDispatchAccountIds = emptyList()
+        failedDispatchAccountIds = emptyList()
+        dispatchStatusButtonText = "Status"
         activeDispatchAccountIds = emptySet()
         waitingDispatchAccountIds = emptyList()
         runningTurnTokens.clear()
@@ -715,6 +764,8 @@ internal class GroupRoom(
                 )
             }
             turnStatus.remove(token)
+            turnRecords.remove(token)
+            runningTurnTokens.remove(token)
         }
         if (tokens.isNotEmpty()) publishAggregateStatus()
     }
@@ -1293,39 +1344,141 @@ internal class GroupRoom(
         else -> AccountTaskPhase.WAKING
     }
 
+    /**
+     * 1.9.13: chip, banner, Status count, and protection set all
+     * derive from QueueTruthPolicy over the same turn records.
+     * Failed is never acting; only the semaphore holder acts;
+     * ready is capped by eco-aware capacity.
+     */
     private fun publishAggregateStatus() {
-        // 1.9.8: active = holding one of the max-3 slots; the rest are a
-        // visible FIFO queue that advances automatically on completion,
-        // handoff, or blocker workaround forwarding.
-        val runningIds = runningTurnTokens
-            .mapNotNull { activeTurnAccount[it] }
-            .distinct()
-        val queuedIds = activeTurnAccount.entries
-            .filter { it.key !in runningTurnTokens }
-            .sortedBy { it.key }
-            .map { it.value }
-            .distinct()
-            .filter { it !in runningIds }
-        val plan = WakeQueuePolicy.plan(
-            runningAccountIds = runningIds,
-            queuedAccountIds = queuedIds,
-            activeGroupMemberIds = members.map { it.account.id }.toSet()
-        )
-        activeDispatchAccountIds = plan.activeAccountIds.toSet()
-        waitingDispatchAccountIds = plan.waiting.map { it.accountId }
+        val now = System.currentTimeMillis()
         val labelOf = { accountId: String ->
             members.firstOrNull { it.account.id == accountId }
                 ?.account?.label ?: accountId
         }
-        dispatchStatus = if (plan.activeAccountIds.isEmpty() &&
-            plan.waiting.isEmpty()
-        ) {
-            null
-        } else {
-            WakeQueuePolicy.summaryText(
-                activeLabels = plan.activeAccountIds.map(labelOf),
-                waitingLabels = waitingDispatchAccountIds.map(labelOf)
-            )
+        val liveTurns = activeTurnAccount.entries
+            .sortedBy { it.key }
+            .map { (token, accountId) ->
+                val record = turnRecords[token]
+                QueueTruthPolicy.Turn(
+                    accountId = accountId,
+                    label = record?.label ?: labelOf(accountId),
+                    state = if (token in runningTurnTokens) {
+                        QueueTruthPolicy.TurnState.ACTING
+                    } else {
+                        QueueTruthPolicy.TurnState.WAITING
+                    },
+                    startedAtEpochMs = record?.startedAtEpochMs ?: 0L,
+                    lastProgressAtEpochMs =
+                        record?.lastProgressAtEpochMs ?: 0L,
+                    detail = record?.detail ?: turnStatus[token] ?: ""
+                )
+            }
+        val liveIds = liveTurns.map { it.accountId }.toSet()
+        val truth = QueueTruthPolicy.derive(
+            turns = liveTurns + failedTurns.values
+                .filter { it.accountId !in liveIds },
+            capacity = queueCapacity
+        )
+        actingDispatchAccountId = truth.acting?.accountId
+        readyDispatchAccountIds = truth.ready.map { it.accountId }
+        waitingDispatchAccountIds = truth.waiting.map { it.accountId }
+        failedDispatchAccountIds = truth.failed.map { it.accountId }
+        activeDispatchAccountIds = truth.activeAccountIds
+        dispatchStatusButtonText = truth.statusButtonText()
+        dispatchStatus = QueueTruthPolicy.bannerText(
+            truth = truth,
+            now = now,
+            paused = dispatchPaused,
+            ecoLabel = ecoShortLabel,
+            offline = !networkOnline
+        ).ifBlank { null }
+    }
+
+    /** Watchdog loop: runs only while turns exist, 5s tick. */
+    private fun ensureWatchdog() {
+        if (watchdogJob?.isActive == true) return
+        watchdogJob = scope.launch {
+            while (activeTurnAccount.isNotEmpty()) {
+                delay(5_000L)
+                val now = System.currentTimeMillis()
+                var changed = false
+                turnRecords.entries.toList().forEach { (token, record) ->
+                    if (token !in runningTurnTokens) return@forEach
+                    val verdict = DispatchWatchdogPolicy.decide(
+                        startedAtEpochMs = record.startedAtEpochMs,
+                        lastProgressAtEpochMs =
+                            record.lastProgressAtEpochMs,
+                        recoveryAttemptedAtEpochMs =
+                            record.recoveryAttemptedAtEpochMs,
+                        paused = dispatchPaused,
+                        now = now
+                    )
+                    when (verdict.decision) {
+                        DispatchWatchdogPolicy.Decision.RECOVER_ONCE -> {
+                            record.recoveryAttemptedAtEpochMs = now
+                            record.detail = verdict.reason
+                            setAccountTaskStatus(
+                                record.accountId,
+                                AccountTaskPhase.WAKING,
+                                "Macet • ${verdict.reason}",
+                                turnToken = token
+                            )
+                            withContext(Dispatchers.Main) {
+                                setMemberWakeStatus(
+                                    record.accountId,
+                                    "Macet • memulihkan"
+                                )
+                            }
+                            runCatching {
+                                onDispatchWatchdogRecover(record.accountId)
+                            }
+                            changed = true
+                        }
+                        DispatchWatchdogPolicy.Decision.RELEASE_STUCK -> {
+                            // Release the serial slot; never resend a
+                            // prompt that may already be sent. The
+                            // account stays visibly failed/blocker
+                            // for handoff, queue advances.
+                            failedTurns[record.accountId] =
+                                QueueTruthPolicy.Turn(
+                                    accountId = record.accountId,
+                                    label = record.label,
+                                    state = QueueTruthPolicy.TurnState.FAILED,
+                                    startedAtEpochMs =
+                                        record.startedAtEpochMs,
+                                    lastProgressAtEpochMs = now,
+                                    detail = verdict.reason
+                                )
+                            setAccountTaskStatus(
+                                record.accountId,
+                                AccountTaskPhase.FAILED,
+                                "Blocker: ${verdict.reason}. " +
+                                    "Handoff ke anggota grup aktif lain " +
+                                    "atau ketuk chip untuk pulihkan.",
+                                turnToken = token
+                            )
+                            withContext(Dispatchers.Main) {
+                                setMemberWakeStatus(
+                                    record.accountId, "Gagal"
+                                )
+                            }
+                            cancelledTurnTokens.add(token)
+                            turnJobs[token]?.cancel()
+                            changed = true
+                        }
+                        DispatchWatchdogPolicy.Decision.WARN_LONG -> {
+                            if (record.detail != verdict.reason) {
+                                record.detail = verdict.reason
+                                changed = true
+                            }
+                        }
+                        DispatchWatchdogPolicy.Decision.OK -> Unit
+                    }
+                }
+                withContext(Dispatchers.Main) { publishAggregateStatus() }
+                if (!changed && activeTurnAccount.isEmpty()) break
+            }
         }
     }
 
@@ -1492,6 +1645,14 @@ internal class GroupRoom(
             val tokensByAccount = prioritizedTargets.associate { member ->
                 val token = turnTokenSeq.incrementAndGet()
                 activeTurnAccount[token] = member.account.id
+                failedTurns.remove(member.account.id)
+                val turnNow = System.currentTimeMillis()
+                turnRecords[token] = TurnRecord(
+                    accountId = member.account.id,
+                    label = member.account.label,
+                    startedAtEpochMs = turnNow,
+                    lastProgressAtEpochMs = turnNow
+                )
                 turnStatus[token] = if (!fromSender.isNullOrBlank()) {
                     "Estafet $fromSender -> ${member.account.label}..."
                 } else {
@@ -1503,6 +1664,7 @@ internal class GroupRoom(
                 )
                 member.account.id to token
             }
+            ensureWatchdog()
             withContext(Dispatchers.Main) {
                 if (generation == dispatchGeneration.get()) {
                     prioritizedTargets.forEach { setMemberWakeStatus(it.account.id, "Menyiapkan") }
@@ -1634,6 +1796,11 @@ internal class GroupRoom(
                                                     token !in cancelledTurnTokens
                                                 ) {
                                                     turnStatus[token] = labeledStatus
+                                                    turnRecords[token]?.let { record ->
+                                                        record.lastProgressAtEpochMs =
+                                                            System.currentTimeMillis()
+                                                        record.detail = status
+                                                    }
                                                     setAccountTaskStatus(
                                                         member.account.id,
                                                         phaseForProgress(status),
@@ -1662,6 +1829,7 @@ internal class GroupRoom(
                                                 return@withContext
                                             }
                                             turnResult.onSuccess { replyText ->
+                                                failedTurns.remove(member.account.id)
                                                 onOutboxDelivered(
                                                     effectiveOutboxId,
                                                     member.account.id,
@@ -1773,23 +1941,45 @@ internal class GroupRoom(
                                                 }
                                             }.onFailure { err ->
                                                 if (err is CancellationException) throw err
+                                                val classified =
+                                                    FailureClassifier.classify(
+                                                        err.localizedMessage,
+                                                        member.account.label
+                                                    )
                                                 onOutboxFailed(
                                                     effectiveOutboxId,
                                                     member.account.id,
                                                     err.localizedMessage
                                                         ?: "Gagal menjawab",
-                                                    false
+                                                    classified.permanent
                                                 )
+                                                failedTurns[member.account.id] =
+                                                    QueueTruthPolicy.Turn(
+                                                        accountId = member.account.id,
+                                                        label = member.account.label,
+                                                        state = QueueTruthPolicy.TurnState.FAILED,
+                                                        startedAtEpochMs =
+                                                            turnRecords[token]
+                                                                ?.startedAtEpochMs ?: 0L,
+                                                        lastProgressAtEpochMs =
+                                                            System.currentTimeMillis(),
+                                                        detail = classified.humanStatus
+                                                    )
                                                 setMemberWakeStatus(member.account.id, "Gagal")
                                                 setAccountTaskStatus(
                                                     member.account.id,
                                                     AccountTaskPhase.FAILED,
-                                                    err.localizedMessage
-                                                        ?: "${member.account.label} gagal menjawab",
+                                                    classified.humanStatus +
+                                                        ". " +
+                                                        classified.recoveryAction,
                                                     turnToken = token,
                                                     rootKey = budget.rootKey
                                                 )
-                                                failures.add(err.localizedMessage ?: "${member.account.label} gagal menjawab")
+                                                failures.add(
+                                                    classified.humanStatus +
+                                                        ". " +
+                                                        classified.recoveryAction
+                                                )
                                             }
                                         }
                                     } finally {
@@ -1807,6 +1997,7 @@ internal class GroupRoom(
                                 // already cleared the registry, this is a
                                 // no-op and cannot touch a newer turn.
                                 runningTurnTokens.remove(token)
+                                turnRecords.remove(token)
                                 val wasActive = activeTurnAccount.remove(token) != null
                                 turnStatus.remove(token)
                                 turnJobs.remove(token)

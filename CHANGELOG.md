@@ -1,5 +1,15 @@
 # Change log
 
+## 1.9.13
+
+- Status antrean satu sumber kebenaran: akun gagal tidak lagi tampil sedang beraksi, tombol Status menghitung yang benar-benar jalan, banner menyebut siapa beraksi sejak kapan, siapa antre, dan siapa gagal.
+- Watchdog antrean: akun macet dipulihkan sekali, lalu slot dilepas ke antrean berikutnya dan tugas jadi blocker untuk handoff, tanpa kirim dobel dan tanpa membangunkan luar grup.
+- Mode hemat menyesuaikan kapasitas siap di antrean dan label UI; shortcut grup dan penjelasan mode hemat pindah ke panel Status, composer lebih lega.
+- Modul Muse Network antar anggota grup dimatikan dari Papan Kerja karena hanya salin teks dan catat status manual; diskusi blocker lewat Ruang Ngopi lokal, data papan lama tetap aman.
+- Hitungan blocker ringkasan dan kartu Perlu perhatian sama; UPDATE PAPAN selesai + blocker lanjutan jadi dua fakta terpisah; jargon diganti bahasa manusia.
+- Handoff dan take over wajib jelas: pending sampai penerima menerima dengan receipt, pemilik lama tetap bertanggung jawab, rantai pemilik terlihat; "handoff ke semua jalur" dikenali sebagai info ke semua anggota, bukan penerima tidak dikenal.
+- Parser memahami penyelesaian blocker (kosong, tidak ada, tidak berlaku, sudah masuk Drive) dan laporan lintas pemilik sebagai info, bukan blocker baru atau take over; update peran sendiri langsung diterapkan; judul tugas "Kosong" disembunyikan.
+
 ## 1.9.12
 
 - Halaman Akun tidak lagi membangunkan semua akun; anggota grup dibangunkan bergilir maksimal 3 siap dengan aksi satu per satu saat grup dibuka di Ruang Ngopi.

@@ -144,6 +144,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 import com.museai.container.AccountTaskPhase
+import com.museai.container.QueueTruthPolicy
 import com.museai.container.DEFAULT_ROOM_DISPLAY_NAME
 import com.museai.container.GroupRoom
 import com.museai.container.MAX_ROOM_DISPLAY_NAME_LENGTH
@@ -895,12 +896,56 @@ internal fun GroupRoomPage(
                     }
                 }
                 room.members.forEach { member ->
-                    val status = room.memberWakeStatuses[member.account.id]
-                        ?: when {
-                            !member.hasSavedCookie -> "Belum login"
-                            member.account.id in warmAccountIds -> "Siap"
-                            else -> "Aktif • antre hangat"
-                        }
+                    // 1.9.13: chip reads the same queue truth as the
+                    // banner/count; a failed account never shows as
+                    // acting and an acting one never shows failed.
+                    val truth = QueueTruthPolicy.derive(
+                        turns = buildList {
+                            room.actingDispatchAccountId?.let {
+                                add(QueueTruthPolicy.Turn(
+                                    it, it,
+                                    QueueTruthPolicy.TurnState.ACTING
+                                ))
+                            }
+                            room.readyDispatchAccountIds.forEach {
+                                add(QueueTruthPolicy.Turn(
+                                    it, it,
+                                    QueueTruthPolicy.TurnState.READY
+                                ))
+                            }
+                            room.waitingDispatchAccountIds.forEach {
+                                add(QueueTruthPolicy.Turn(
+                                    it, it,
+                                    QueueTruthPolicy.TurnState.WAITING
+                                ))
+                            }
+                            room.failedDispatchAccountIds.forEach {
+                                add(QueueTruthPolicy.Turn(
+                                    it, it,
+                                    QueueTruthPolicy.TurnState.FAILED
+                                ))
+                            }
+                        },
+                        capacity = room.queueCapacity
+                    )
+                    val status = QueueTruthPolicy.chipStatus(
+                        accountId = member.account.id,
+                        truth = truth,
+                        now = System.currentTimeMillis(),
+                        fallback = room.memberWakeStatuses[member.account.id]
+                            ?.let {
+                                if (it == "Gagal") {
+                                    "Gagal • ketuk untuk pulihkan"
+                                } else it
+                            }
+                            ?: when {
+                                member.account.sessionExpired ->
+                                    "Sesi kedaluwarsa • ketuk untuk login"
+                                !member.hasSavedCookie -> "Belum login"
+                                member.account.id in warmAccountIds -> "Siap"
+                                else -> "Antre bangun"
+                            }
+                    )
                     Surface(
                         onClick = {
                             if (member.hasSavedCookie) onWakeAccount(member.account)
@@ -1010,11 +1055,7 @@ internal fun GroupRoomPage(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        "Status" + if (room.activeDispatchAccountIds.isNotEmpty()) {
-                            " • ${room.activeDispatchAccountIds.size} jalan"
-                        } else {
-                            ""
-                        },
+                        room.dispatchStatusButtonText,
                         color = MuseColors.TextPrimary,
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontSize = 12.sp,
@@ -1803,6 +1844,65 @@ internal fun GroupRoomPage(
                                     }
                                 }
                             }
+                            if (room.ecoModeLabel.isNotBlank()) {
+                                Text(
+                                    room.ecoModeLabel,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp),
+                                    color = MuseColors.TextSecondary
+                                )
+                            }
+                            Text(
+                                "Shortcut grup di layar utama",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = MuseColors.AccentText,
+                                modifier = Modifier
+                                    .clickable {
+                                        runCatching {
+                                            val shortcutManager =
+                                                context.getSystemService(
+                                                    android.content.pm.ShortcutManager::class.java
+                                                )
+                                            if (shortcutManager != null &&
+                                                shortcutManager.isRequestPinShortcutSupported
+                                            ) {
+                                                val intent = android.content.Intent(
+                                                    context,
+                                                    com.museai.container.MainActivity::class.java
+                                                ).apply {
+                                                    action = android.content.Intent.ACTION_VIEW
+                                                    putExtra("open_group_room", true)
+                                                }
+                                                val info = android.content.pm.ShortcutInfo
+                                                    .Builder(context, "ruang-ngopi")
+                                                    .setShortLabel(
+                                                        room.config.safeRoomDisplayName.take(20)
+                                                    )
+                                                    .setLongLabel(
+                                                        "Buka Ruang Ngopi " +
+                                                            room.config.safeRoomDisplayName
+                                                    )
+                                                    .setIcon(
+                                                        android.graphics.drawable.Icon
+                                                            .createWithResource(
+                                                                context,
+                                                                context.applicationInfo.icon
+                                                            )
+                                                    )
+                                                    .setIntent(intent)
+                                                    .build()
+                                                shortcutManager.requestPinShortcut(info, null)
+                                            }
+                                        }
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                            )
+                            Text(
+                                "Grup ini Ruang Ngopi lokal di HP, bukan Muse Network resmi. Muse Network hanya lewat aplikasi Muse.",
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp),
+                                color = MuseColors.TextSecondary
+                            )
                             Text(
                                 "Status mengikuti proses nyata per akun, termasuk alasan gagal. Ketuk label hanya untuk penanda lokal saat akun siaga.",
                                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp),
@@ -1960,69 +2060,6 @@ internal fun GroupRoomPage(
                     }
                 }
 
-                Text(
-                    text = "Shortcut grup di layar utama",
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = MuseColors.AccentText,
-                    modifier = Modifier
-                        .clickable {
-                            // 1.9.9: pinned shortcut, no dangerous
-                            // permission; launcher may decline.
-                            runCatching {
-                                val shortcutManager = context.getSystemService(
-                                    android.content.pm.ShortcutManager::class.java
-                                )
-                                if (shortcutManager != null &&
-                                    shortcutManager.isRequestPinShortcutSupported
-                                ) {
-                                    val intent = android.content.Intent(
-                                        context,
-                                        com.museai.container.MainActivity::class.java
-                                    ).apply {
-                                        action =
-                                            android.content.Intent.ACTION_VIEW
-                                        putExtra("open_group_room", true)
-                                    }
-                                    val info =
-                                        android.content.pm.ShortcutInfo
-                                            .Builder(context, "ruang-ngopi")
-                                            .setShortLabel(
-                                                room.config
-                                                    .safeRoomDisplayName
-                                                    .take(20)
-                                            )
-                                            .setLongLabel(
-                                                "Buka Ruang Ngopi " +
-                                                    room.config
-                                                        .safeRoomDisplayName
-                                            )
-                                            .setIcon(
-                                                android.graphics.drawable
-                                                    .Icon.createWithResource(
-                                                        context,
-                                                        context.applicationInfo.icon
-                                                    )
-                                            )
-                                            .setIntent(intent)
-                                            .build()
-                                    shortcutManager.requestPinShortcut(
-                                        info, null
-                                    )
-                                }
-                            }
-                        }
-                        .padding(horizontal = 4.dp, vertical = 2.dp)
-                )
-                if (room.ecoModeLabel.isNotBlank()) {
-                    Text(
-                        text = room.ecoModeLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MuseColors.TextSecondary,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
                 val activeStatus = room.dispatchStatus
                 if (!activeStatus.isNullOrBlank()) {
                     Surface(

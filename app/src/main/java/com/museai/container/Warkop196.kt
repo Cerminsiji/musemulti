@@ -448,42 +448,16 @@ object Warkop196Logic {
         state: TeamWorkspaceState, groupId: String,
         now: Long = System.currentTimeMillis()
     ): DailySummary {
-        val cal = Calendar.getInstance().apply {
-            timeInMillis = now
-            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-        }
-        val dayStart = cal.timeInMillis
-        val tasks = TeamLogic.boardTasks(state, groupId)
-        val done = tasks.count { task ->
-            task.status == TeamTaskStatus.DONE &&
-                task.history.any {
-                    it.atEpochMs >= dayStart &&
-                        it.detail.contains("Selesai", ignoreCase = true)
-                } || (task.status == TeamTaskStatus.DONE &&
-                task.updatedAtEpochMs >= dayStart)
-        }
-        val blockers = tasks.count {
-            it.status == TeamTaskStatus.BLOCKER &&
-                it.updatedAtEpochMs >= dayStart
-        }
-        val decisions = TeamLogic.boardDecisions(state, groupId).count {
-            it.createdAtEpochMs >= dayStart
-        }
-        val handoffs = tasks.sumOf { task ->
-            task.history.count {
-                it.atEpochMs >= dayStart &&
-                    (it.action.contains("handoff", ignoreCase = true) ||
-                        it.action.contains("diambil alih", ignoreCase = true) ||
-                        it.action.contains("Serah", ignoreCase = true))
-            }
-        }
-        val receipts = state.messageReceipts.count {
-            it.groupId == groupId && it.atEpochMs >= dayStart
-        }
-        val text = "Hari ini: $done selesai • $blockers blocker • " +
-            "$decisions keputusan • $handoffs handoff • $receipts receipt"
-        return DailySummary(done, blockers, decisions, handoffs, receipts, text)
+        // 1.9.13: one source with the attention card. Blockers are
+        // current active blockers whenever they started; the old
+        // "changed today" filter said 0 blocker under a card that
+        // listed Blocker Muse 1.
+        val counts = BoardCountsPolicy.counts(state, groupId, now)
+        return DailySummary(
+            counts.doneToday, counts.activeBlockers,
+            counts.decisionsToday, counts.handoffsToday,
+            counts.receiptsToday, counts.summaryText()
+        )
     }
 
     /** Digest text for entries since last digest; empty when nothing new. */

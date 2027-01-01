@@ -178,7 +178,9 @@ class MainActivity : ComponentActivity() {
             }.onFailure {
                 Toast.makeText(
                     this,
-                    it.localizedMessage ?: "Gagal membuat backup terenkripsi",
+                    FailureClassifier.appFailureText(
+                        "backup", it.localizedMessage
+                    ),
                     Toast.LENGTH_LONG
                 ).show()
             }
@@ -439,7 +441,11 @@ class MainActivity : ComponentActivity() {
             releasableHeldProvider = { groupId, memberIds ->
                 teamStore.releasableHeld(groupId, memberIds)
             },
-            onHeldReleased = { heldIds -> teamStore.releaseHeld(heldIds) }
+            onHeldReleased = { heldIds -> teamStore.releaseHeld(heldIds) },
+            onDispatchWatchdogRecover = { accountId ->
+                // One bounded poke; never resends the prompt.
+                webViewManager.nudgeWarmWebViews(setOf(accountId))
+            }
         )
         // Startup must never wait for network, WebView, or an online account.
         // Local data is loaded defensively: damaged/legacy preferences fall
@@ -1068,10 +1074,21 @@ class MainActivity : ComponentActivity() {
                 RamWarningState.NONE,
             requestedMaxWarm = maxWarmWebViews
         )
-        if (eco.active) {
-            webViewManager.maxWarmWebViews = eco.maxWarmWebViews
-        }
+        webViewManager.maxWarmWebViews = eco.maxWarmWebViews
         groupRoom.setEcoModeLabel(EcoModePolicy.label(eco))
+        groupRoom.setQueueCapacity(
+            EcoModePolicy.readyCapacity(eco),
+            EcoModePolicy.shortLabel(eco)
+        )
+        val connectivity = getSystemService(
+            android.net.ConnectivityManager::class.java
+        )
+        val online = connectivity?.activeNetwork?.let { network ->
+            connectivity.getNetworkCapabilities(network)?.hasCapability(
+                android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET
+            )
+        } ?: true
+        groupRoom.setNetworkOnline(online)
         val currentId = activeAccountId
         refreshGroupRoom()
         // Verify renderer/DOM before showing a page that sat idle: blank
@@ -1377,8 +1394,8 @@ class MainActivity : ComponentActivity() {
                     (if (member.account.id in groupRoom.callMemberIds) 1 else 0)
             }
             val wakeLimit = minOf(
-                WakeQueuePolicy.MAX_ACTIVE,
-                maxOf(maxWarmWebViews, leaseIds.size)
+                groupRoom.queueCapacity,
+                maxOf(webViewManager.maxWarmWebViews, leaseIds.size)
             ).coerceAtLeast(1)
             val toWake = ordered.take(wakeLimit)
             ordered.drop(wakeLimit).forEach { member ->
@@ -1416,7 +1433,7 @@ class MainActivity : ComponentActivity() {
                             !member.hasSavedCookie -> "Belum login"
                             ready && member.account.id in leaseIds ->
                                 "Siap • sedang tugas"
-                            ready && members.size > maxWarmWebViews -> "Siap • bergiliran"
+                            ready && members.size > webViewManager.maxWarmWebViews -> "Siap • bergiliran"
                             ready -> "Siap"
                             else -> "Gagal • ketuk Bangunkan"
                         }
@@ -2293,7 +2310,7 @@ class MainActivity : ComponentActivity() {
                     } ?: error("File backup tidak bisa dibuka")
                 }
             }.getOrElse {
-                Toast.makeText(this@MainActivity, it.localizedMessage ?: "Gagal membaca backup", Toast.LENGTH_LONG).show()
+                Toast.makeText(this@MainActivity, FailureClassifier.appFailureText("restore", it.localizedMessage), Toast.LENGTH_LONG).show()
                 return@launch
             }
             val root = runCatching { JSONObject(raw) }.getOrElse {
@@ -2470,7 +2487,9 @@ class MainActivity : ComponentActivity() {
                 downloadedApkFile = apkFile
                 GitHubUpdateManager.installApk(this@MainActivity, apkFile)
             }.onFailure { err ->
-                downloadError = err.localizedMessage ?: "Gagal mengunduh file APK"
+                downloadError = FailureClassifier.appFailureText(
+                    "update", err.localizedMessage
+                )
             }
         }
     }

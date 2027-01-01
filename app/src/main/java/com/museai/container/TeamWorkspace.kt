@@ -460,7 +460,10 @@ object TeamLogic {
         )
         val saved = task.copy(
             updatedAtEpochMs = now,
-            history = (existing?.history ?: task.history) + entry
+            // Merge: packet/receipt entries added by caller must
+            // survive upsert, not be replaced by generic entry.
+            history = ((existing?.history ?: emptyList()) +
+                task.history).distinct() + entry
         )
         var next = state.copy(
             tasks = if (existing == null) listOf(saved) + state.tasks
@@ -1404,40 +1407,123 @@ object TeamLogic {
     }
 
     /** Hand a task to another Muse; history + notification, lock released. */
+    /**
+     * 1.9.13: handoff is pending until the recipient accepts.
+     * Owner stays responsible, editor lock stays with the owner,
+     * and the full packet (old owner, recipient, task/stage,
+     * reason, active file, evidence, completion condition) is
+     * recorded in history + audit. No silent takeover.
+     */
     fun handoffTask(
         state: TeamWorkspaceState,
         taskId: String,
         toAccountId: String,
         toLabel: String,
         actorLabel: String,
-        now: Long = System.currentTimeMillis()
+        now: Long = System.currentTimeMillis(),
+        reason: String = "",
+        completionCondition: String = ""
     ): TeamWorkspaceState {
         val task = state.tasks.firstOrNull { it.id == taskId } ?: return state
+        if (toAccountId.isBlank() || toAccountId == task.ownerAccountId) {
+            return state
+        }
+        val activeFile = state.files.firstOrNull {
+            it.id == task.evidenceFileId
+        }
+        val packet = HandoffPolicy.packet(
+            task = task,
+            fromLabel = actorLabel,
+            toLabel = toLabel,
+            reason = reason,
+            activeFileLabel = activeFile?.let {
+                "${it.name} v${it.activeVersion}"
+            } ?: "",
+            completionCondition = completionCondition
+        )
         var next = upsertTask(
             state,
             task.copy(
-                ownerAccountId = toAccountId,
                 handoffToAccountId = toAccountId,
-                status = if (task.status == TeamTaskStatus.DONE) task.status
-                else TeamTaskStatus.RUNNING
+                // Pending handoff = next stage waiting, even if
+                // previous stage finished. Blocker stays visible.
+                status = if (task.status == TeamTaskStatus.BLOCKER) {
+                    task.status
+                } else {
+                    TeamTaskStatus.PENDING
+                },
+                history = task.history + TeamHistoryEntry(
+                    now, actorLabel, "Handoff menunggu penerimaan",
+                    packet
+                )
             ),
             actorLabel, now
         )
         next = next.copy(
-            locks = next.locks.filterNot { it.surfaceKey == taskSurface(taskId) },
             audit = next.audit + TeamHistoryEntry(
-                now, actorLabel, "Handoff tugas",
-                "${task.title} → $toLabel"
+                now, actorLabel, "Handoff menunggu penerimaan", packet
             )
         )
         next = notify(
             next, TeamNotifKind.TASK_CHANGED,
-            "Handoff: ${task.title}", "Dilanjutkan oleh $toLabel",
-            dedupeKey = "handoff-task:$taskId:$toAccountId:$now", now = now
+            "Handoff menunggu penerimaan: ${task.title}",
+            "$actorLabel → $toLabel. Pemilik lama tetap " +
+                "bertanggung jawab sampai $toLabel menerima.",
+            dedupeKey = "handoff-pending:$taskId:$toAccountId:$now",
+            now = now, groupId = task.groupId, taskId = task.id
         )
         return next
     }
 
+    /**
+     * Recipient accepts a pending handoff: owner, editor lock, and
+     * queue ownership move atomically, with a receipt in history
+     * and audit. Only the named recipient can accept.
+     */
+    fun acceptHandoff(
+        state: TeamWorkspaceState,
+        taskId: String,
+        accountId: String,
+        accountLabel: String,
+        now: Long = System.currentTimeMillis()
+    ): TeamWorkspaceState {
+        val task = state.tasks.firstOrNull { it.id == taskId } ?: return state
+        if (task.handoffToAccountId != accountId) return state
+        var next = upsertTask(
+            state,
+            task.copy(
+                ownerAccountId = accountId,
+                handoffToAccountId = "",
+                status = if (task.status == TeamTaskStatus.DONE) {
+                    task.status
+                } else {
+                    TeamTaskStatus.RUNNING
+                },
+                history = task.history + TeamHistoryEntry(
+                    now, accountLabel, "Receipt handoff diterima",
+                    "$accountLabel menerima tugas ${task.title} " +
+                        "dan menjadi pemilik tahap sekarang."
+                )
+            ),
+            accountLabel, now
+        )
+        next = syncTaskLockToOwner(
+            next, taskId, accountId, accountLabel, now
+        )
+        next = next.copy(
+            audit = next.audit + TeamHistoryEntry(
+                now, accountLabel, "Receipt handoff diterima",
+                "${task.title} → $accountLabel"
+            )
+        )
+        return notify(
+            next, TeamNotifKind.TASK_CHANGED,
+            "Handoff diterima: ${task.title}",
+            "$accountLabel sekarang pemilik tahap.",
+            dedupeKey = "handoff-accepted:$taskId:$accountId:$now",
+            now = now, groupId = task.groupId, taskId = task.id
+        )
+    }
 
     /**
      * Each Muse edits only its own stage/task (or what it is granted);
@@ -1598,7 +1684,9 @@ object TeamLogic {
         val forwarded: String = "",
         val opener: String = "",
         val decision: String = "",
-        val file: String = ""
+        val file: String = "",
+        val reason: String = "",
+        val completionCondition: String = ""
     )
 
     /**
@@ -1632,7 +1720,10 @@ object TeamLogic {
             forwarded = fields["diteruskan"] ?: fields["info"] ?: "",
             opener = fields["pembuka"] ?: fields["menunggu"] ?: "",
             decision = fields["keputusan"] ?: "",
-            file = fields["file"] ?: fields["bukti"] ?: ""
+            file = fields["file"] ?: fields["bukti"] ?: "",
+            reason = fields["alasan"] ?: "",
+            completionCondition = fields["syarat"] ?:
+                fields["syarat-selesai"] ?: ""
         )
     }
 

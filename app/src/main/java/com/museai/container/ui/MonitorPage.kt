@@ -447,7 +447,7 @@ fun MonitorPage(
                                                 } else if (account.id in
                                                     activeDispatchAccountIds
                                                 ) {
-                                                    append(" • wake lease tugas aktif")
+                                                    append(" • sedang mengerjakan tugas grup")
                                                 }
                                                 if (health.detail.isNotBlank() &&
                                                     health.detail != health.state.label

@@ -83,7 +83,20 @@ class BoardAutoFillTest {
             )
         )
         task = TeamLogic.boardTasks(state, "g1").single()
+        // 1.9.13: pending until Muse 2 accepts; Muse 1 stays owner.
+        assertEquals("a1", task.ownerAccountId)
+        assertEquals("a2", task.handoffToAccountId)
+        assertTrue(HandoffPolicy.isPending(task))
+        state = BoardAutoFill.ingest(
+            state,
+            agentMsg(
+                "g1:agent:4b", "a2", "Muse 2",
+                "Handoff diterima, siap lanjutkan review"
+            )
+        )
+        task = TeamLogic.boardTasks(state, "g1").single()
         assertEquals("a2", task.ownerAccountId)
+        assertEquals("", task.handoffToAccountId)
         assertEquals(
             "a2",
             TeamLogic.activeLock(
