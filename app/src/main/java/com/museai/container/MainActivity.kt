@@ -79,6 +79,7 @@ import com.museai.container.ui.MuseVaultTheme
 import com.museai.container.ui.ThemeMode
 import com.museai.container.ui.WarkopCoffeeLoading
 import com.museai.container.ui.WebViewWorkspaceScreen
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -284,6 +285,18 @@ class MainActivity : ComponentActivity() {
         val result = safeStartupStage(stage, startupIssues, startupCrashLog, fallback, block)
         if (startupIssues.size != before) publishStartupRecovery()
         return result
+    }
+
+    private fun recordStartupIssue(stage: String, error: Throwable) {
+        if (error is VirtualMachineError || error is ThreadDeath) throw error
+        val issue = StartupIssue(
+            stage = stage,
+            message = "${error.javaClass.simpleName}: " +
+                SafeStartupPolicy.redact(error.message)
+        )
+        startupIssues += issue
+        startupCrashLog?.record(issue)
+        publishStartupRecovery()
     }
 
     private fun publishStartupRecovery() {
@@ -1702,7 +1715,7 @@ class MainActivity : ComponentActivity() {
     private fun refreshTelemetry(probeNetwork: Boolean, checkCookies: Boolean = true) {
         if (!::telemetryCollector.isInitialized) return
         lifecycleScope.launch {
-          safeStage("telemetri", {}) {
+          try {
             warmAccountIds = runCatching { webViewManager.warmAccountIds }
                 .getOrDefault(emptySet())
             val detectedCookies = if (checkCookies) {
@@ -1734,6 +1747,10 @@ class MainActivity : ComponentActivity() {
             if (probeNetwork) {
                 telemetry = telemetryCollector.probeMuseEndpoint(telemetry)
             }
+          } catch (error: CancellationException) {
+              throw error
+          } catch (error: Throwable) {
+              recordStartupIssue("telemetri", error)
           }
           publishStartupRecovery()
         }
