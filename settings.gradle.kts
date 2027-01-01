@@ -41,3 +41,24 @@ gradle.buildFinished {
         }
     }
 }
+
+// Capture Kotlin compiler error lines and re-emit them as annotations.
+val compilerAnnotationGuard = ThreadLocal.withInitial { false }
+gradle.beforeProject {
+    logging.addStandardOutputListener { event ->
+        if (!compilerAnnotationGuard.get()) {
+            val text = event.toString()
+            if (text.contains("e: ") || text.contains("error:")) {
+                compilerAnnotationGuard.set(true)
+                try {
+                    text.lineSequence()
+                        .filter { it.contains("e: ") || it.contains("error:") }
+                        .take(10)
+                        .forEach { println("::error::COMPILER ${it.take(900)}") }
+                } finally {
+                    compilerAnnotationGuard.set(false)
+                }
+            }
+        }
+    }
+}
