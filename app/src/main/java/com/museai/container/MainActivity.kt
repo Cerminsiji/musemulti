@@ -625,18 +625,7 @@ class MainActivity : ComponentActivity() {
                                     )
                                     refreshGroupRoom()
                                 },
-                                onRestoreAccountMeta = { accountsJson ->
-                                    // 1.9.12: merge account metadata by
-                                    // ID, creating accounts that are
-                                    // missing; never cookies/sessions
-                                    // from the board backup.
-                                    accounts = accountRepository
-                                        .importConfigJson(
-                                            accountsJson, accounts
-                                        )
-                                    accountRepository.saveAccounts(accounts)
-                                    refreshGroupRoom()
-                                }
+                                onRestoreAccountMeta = ::restoreAccountMeta
                             )
                         },
                         selectedHomeTab = selectedHomeTab,
@@ -802,31 +791,10 @@ class MainActivity : ComponentActivity() {
                         backupEncryptionEnabled = backupEncryptionEnabled,
                         backupIncludeSessionCookies =
                             backupIncludeSessionCookies,
-                        onToggleBackupIncludeSessionCookies = { enabled ->
-                            backupIncludeSessionCookies = enabled
-                            if (enabled) {
-                                // Session cookies only ever leave inside
-                                // the encrypted envelope.
-                                backupEncryptionEnabled = true
-                                getSharedPreferences(
-                                    "muse_app_prefs", MODE_PRIVATE
-                                ).edit()
-                                    .putBoolean(
-                                        "backup_encryption_enabled", true
-                                    ).apply()
-                            }
-                        },
-                        onToggleBackupEncryption = { enabled ->
-                            backupEncryptionEnabled = enabled
-                            if (!enabled) {
-                                backupPassphrase = ""
-                                backupIncludeSessionCookies = false
-                            }
-                            getSharedPreferences("muse_app_prefs", MODE_PRIVATE)
-                                .edit()
-                                .putBoolean("backup_encryption_enabled", enabled)
-                                .apply()
-                        },
+                        onToggleBackupIncludeSessionCookies =
+                            ::toggleBackupIncludeSessionCookies,
+                        onToggleBackupEncryption =
+                            ::toggleBackupEncryption,
                         backupPassphrase = backupPassphrase,
                         onBackupPassphraseChange = { backupPassphrase = it },
                         backupSchedule = backupSchedule,
@@ -1170,6 +1138,34 @@ class MainActivity : ComponentActivity() {
         // sleep now (manually opened foreground account exempt).
         val slept = webViewManager.enforceStrictSleep()
         if (slept > 0) warmAccountIds = webViewManager.warmAccountIds
+    }
+
+    private fun restoreAccountMeta(accountsJson: org.json.JSONArray) {
+        // 1.9.12: merge account metadata by ID, creating accounts that
+        // are missing; never cookies/sessions from the board backup.
+        accounts = accountRepository.importConfigJson(accountsJson, accounts)
+        accountRepository.saveAccounts(accounts)
+        refreshGroupRoom()
+    }
+
+    private fun toggleBackupIncludeSessionCookies(enabled: Boolean) {
+        backupIncludeSessionCookies = enabled
+        if (enabled) {
+            // Session cookies only ever leave inside the encrypted envelope.
+            backupEncryptionEnabled = true
+            getSharedPreferences("muse_app_prefs", MODE_PRIVATE).edit()
+                .putBoolean("backup_encryption_enabled", true).apply()
+        }
+    }
+
+    private fun toggleBackupEncryption(enabled: Boolean) {
+        backupEncryptionEnabled = enabled
+        if (!enabled) {
+            backupPassphrase = ""
+            backupIncludeSessionCookies = false
+        }
+        getSharedPreferences("muse_app_prefs", MODE_PRIVATE).edit()
+            .putBoolean("backup_encryption_enabled", enabled).apply()
     }
 
     private fun memberWakeStatuses(): Map<String, String> {
