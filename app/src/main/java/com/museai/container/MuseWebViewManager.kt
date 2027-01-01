@@ -450,7 +450,11 @@ class MuseWebViewManager {
     }
 
     val isMultiProfileSupported: Boolean
-        get() = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+        // 1.9.14: a missing/broken System WebView must degrade to the
+        // shared-fallback warning, not force-close during startup.
+        get() = runCatching {
+            WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+        }.getOrDefault(false)
 
     /** True when each account really gets an isolated cookie/storage profile. */
     val isProfileIsolationSupported: Boolean
@@ -573,7 +577,8 @@ class MuseWebViewManager {
             }.getOrDefault(false)
             return if (hasMuseCookie) setOf(owner) else emptySet()
         }
-        val store = ProfileStore.getInstance()
+        val store = runCatching { ProfileStore.getInstance() }.getOrNull()
+            ?: return emptySet()
         return buildSet {
             accountIds.forEach { id ->
                 val hasMuseCookie = runCatching {
@@ -612,7 +617,8 @@ class MuseWebViewManager {
                 )
             }.distinctBy { "${it.domain}|${it.name}" }
         }
-        val store = ProfileStore.getInstance()
+        val store = runCatching { ProfileStore.getInstance() }.getOrNull()
+            ?: return emptyList()
         return accountIds.distinct().flatMap { id ->
             val manager = runCatching {
                 store.getProfile(id)?.cookieManager

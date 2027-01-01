@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
@@ -273,18 +274,72 @@ class MainActivity : ComponentActivity() {
     private var splashDismissJob: Job? = null
     private val splashTimeoutHandler = Handler(Looper.getMainLooper())
     private var startupWarningMessage: String? = null
+    private val startupIssues = mutableListOf<StartupIssue>()
+    private var startupRecoveryText by mutableStateOf<String?>(null)
+    private var startupCriticalFailure by mutableStateOf(false)
+    private var startupCrashLog: StartupCrashLog? = null
+
+    private fun <T> safeStage(stage: String, fallback: () -> T, block: () -> T): T {
+        val before = startupIssues.size
+        val result = safeStartupStage(stage, startupIssues, startupCrashLog, fallback, block)
+        if (startupIssues.size != before) publishStartupRecovery()
+        return result
+    }
+
+    private fun publishStartupRecovery() {
+        if (startupIssues.isEmpty()) return
+        val lines = startupIssues.distinctBy { it.stage + it.message }.map {
+            "• ${SafeStartupPolicy.humanMessage(it.stage)}"
+        }
+        startupRecoveryText = (lines + listOf(
+            "Data akun, papan, dan sesi tidak dihapus. Log pemulihan bisa disalin untuk diperiksa."
+        )).joinToString("\n")
+    }
+
+    private fun copyStartupRecoveryLog() {
+        val log = buildString {
+            appendLine("Log pemulihan Warkop Muse $installedVersion")
+            appendLine("Tahap bermasalah: " +
+                startupIssues.joinToString { it.stage }.ifBlank { "tidak tercatat" })
+            startupIssues.forEach { appendLine(SafeStartupPolicy.issueLine(it)) }
+            val saved = startupCrashLog?.read().orEmpty()
+            if (saved.isNotBlank()) {
+                appendLine("--- log tersimpan ---")
+                appendLine(SafeStartupPolicy.redact(saved).take(4000))
+            }
+        }
+        runCatching {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("Log pemulihan Warkop Muse", log))
+            Toast.makeText(this, "Log pemulihan disalin", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val startupStartedAt = SystemClock.elapsedRealtime()
-        installSplashScreen()
+        runCatching { installSplashScreen() }
         super.onCreate(savedInstanceState)
-        scheduleSplashDismissal(startupStartedAt)
+        startupCrashLog = runCatching { StartupCrashLog(this) }.getOrNull()
+        // Record (redacted) then delegate: future force-closes leave a
+        // copyable local log instead of vanishing without a trace.
+        runCatching {
+            val previous = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+                startupCrashLog?.recordThrowable("crash", error)
+                previous?.uncaughtException(thread, error)
+            }
+        }
+        safeStage("splash", {}) { scheduleSplashDismissal(startupStartedAt) }
+        safeStage("layar", {}) { enableHighRefreshRate() }
+        safeStage("layar", {}) { configureSystemBars(isHome = true) }
 
-        enableHighRefreshRate()
-        configureSystemBars(isHome = true)
-
-        accountRepository = AccountRepository(this)
-        telemetryCollector = TelemetryCollector(this)
+        safeStage("akun", { startupCriticalFailure = true }) {
+            accountRepository = AccountRepository(this)
+        }
+        safeStage("telemetri", { startupCriticalFailure = true }) {
+            telemetryCollector = TelemetryCollector(this)
+        }
+        safeStage("webview", { startupCriticalFailure = true }) {
         backgroundWebViewHost = object : FrameLayout(this) {
             override fun dispatchTouchEvent(ev: android.view.MotionEvent?): Boolean = false
         }.apply {
@@ -293,22 +348,39 @@ class MainActivity : ComponentActivity() {
             isFocusableInTouchMode = false
             descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
         }
-        spaceWebViewBridge = SpaceWebViewBridge(
-            ::prepareAccountWebViewForSpace,
-            isProfileIsolationSupported = { webViewManager.isProfileIsolationSupported }
-        )
+        }
+        safeStage("webview", { startupCriticalFailure = true }) {
+            spaceWebViewBridge = SpaceWebViewBridge(
+                ::prepareAccountWebViewForSpace,
+                isProfileIsolationSupported = {
+                    runCatching { webViewManager.isProfileIsolationSupported }
+                        .getOrDefault(false)
+                }
+            )
+        }
         webViewManager.onPermissionRequestCanceledCallback = {
             pendingWebPermissionRequest = null
         }
-        voiceCallManager = VoiceCallManager(this)
-        teamStore = TeamWorkspaceStore(this)
+        // TTS itself is lazy now; construction failure only disables voice.
+        safeStage("tts", {}) { voiceCallManager = VoiceCallManager(this) }
+        safeStage("papan", { startupCriticalFailure = true }) {
+            teamStore = TeamWorkspaceStore(this)
+            if (teamStore.skippedCorruptEntries > 0) {
+                startupIssues += StartupIssue(
+                    "papan",
+                    "${teamStore.skippedCorruptEntries} entri papan korup " +
+                        "dilewati dan salinan aslinya dikarantina"
+                )
+            }
+        }
         webViewManager.onRecoveryStatus = { accountId, status ->
             recoveryStatuses = if (status.isBlank()) {
                 recoveryStatuses - accountId
             } else {
                 recoveryStatuses + (accountId to status)
             }
-            if (status.isNotBlank() &&
+            if (status.isNotBlank() && ::groupRoom.isInitialized &&
+                ::teamStore.isInitialized &&
                 groupRoom.members.any { it.account.id == accountId }
             ) {
                 groupRoom.setMemberWakeStatus(accountId, status)
@@ -320,6 +392,7 @@ class MainActivity : ComponentActivity() {
             }
             warmAccountIds = webViewManager.warmAccountIds
         }
+        safeStage("grup", { startupCriticalFailure = true }) {
         groupRoom = GroupRoom(
             scope = lifecycleScope,
             spaceClient = LocalSpaceStore(this),
@@ -352,7 +425,7 @@ class MainActivity : ComponentActivity() {
                     refreshWebViewProtection()
                 }
                 if (member.account.id in groupRoom.callMemberIds) {
-                    voiceCallManager.speak(member.account.id, replyText)
+                    if (::voiceCallManager.isInitialized) runCatching { voiceCallManager.speak(member.account.id, replyText) }
                 }
                 val viewingGroup = isAppForeground &&
                     activeAccountId == null &&
@@ -408,7 +481,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             },
-            onCallEnded = { voiceCallManager.stop() },
+            onCallEnded = { if (::voiceCallManager.isInitialized) runCatching { voiceCallManager.stop() } },
             onGroupSelected = { members -> wakeGroupMembers(members) },
             boardSummaryProvider = { accountId, groupId ->
                 teamStore.boardSummaryFor(
@@ -444,21 +517,32 @@ class MainActivity : ComponentActivity() {
             onHeldReleased = { heldIds -> teamStore.releaseHeld(heldIds) },
             onDispatchWatchdogRecover = { accountId ->
                 // One bounded poke; never resends the prompt.
-                webViewManager.nudgeWarmWebViews(setOf(accountId))
+                runCatching { webViewManager.nudgeWarmWebViews(setOf(accountId)) }
             }
         )
+        }
         // Startup must never wait for network, WebView, or an online account.
         // Local data is loaded defensively: damaged/legacy preferences fall
         // back to safe defaults and the main UI still opens.
-        accounts = runCatching { accountRepository.loadAccounts() }
+        accounts = if (::accountRepository.isInitialized) {
+            runCatching { accountRepository.loadAccounts() }
             .onFailure {
                 Log.w(TAG, "Account data could not be loaded; opening with an empty list", it)
                 startupWarningMessage = "Data akun lama tidak terbaca. UI tetap dibuka; coba impor backup bila perlu."
             }
-            .getOrDefault(emptyList())
-        dailyActivity = runCatching { accountRepository.loadRecentDailyActivity() }
-            .getOrDefault(emptyList())
-        installedVersion = GitHubUpdateManager.getInstalledVersionName(this)
+                .getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        dailyActivity = if (::accountRepository.isInitialized) {
+            runCatching { accountRepository.loadRecentDailyActivity() }
+                .getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        installedVersion = runCatching {
+            GitHubUpdateManager.getInstalledVersionName(this)
+        }.getOrDefault(installedVersion)
         runCatching {
             val appPrefs = getSharedPreferences("muse_app_prefs", MODE_PRIVATE)
             cardSoundEnabled = appPrefs.getBoolean("card_sound_enabled", true)
@@ -484,9 +568,12 @@ class MainActivity : ComponentActivity() {
         CardSoundEffects.enabled = cardSoundEnabled
         runCatching { MuseNotificationHelper.ensureChannels(this) }
             .onFailure { Log.w(TAG, "Notification channels could not be created", it) }
-        handleNotificationIntent(intent)
+        safeStage("notifikasi", {}) { handleNotificationIntent(intent) }
+        publishStartupRecovery()
 
-        if (!webViewManager.isMultiProfileSupported) {
+        if (!runCatching { webViewManager.isMultiProfileSupported }
+                .getOrDefault(false)
+        ) {
             Toast.makeText(
                 this,
                 "PERINGATAN: WebView tidak mendukung isolasi multi-profile. Mode multi-akun dan Ruang Ngopi dibatasi agar sesi tidak tercampur; gunakan satu akun saja atau perbarui Android System WebView.",
@@ -496,18 +583,41 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             MuseVaultTheme(themeMode = themeMode) {
+              if (startupCriticalFailure) {
+                Column(
+                    modifier = Modifier.fillMaxSize()
+                        .background(Color(0xFFFFF6E8)).padding(28.dp),
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text("Warkop Muse dibuka dalam mode pemulihan",
+                        fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(startupRecoveryText ?: SafeStartupPolicy.humanMessage("startup"))
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text("Jangan hapus data aplikasi. Akun, papan, dan sesi " +
+                        "tidak dihapus oleh mode pemulihan ini.")
+                    Spacer(modifier = Modifier.height(20.dp))
+                    Button(onClick = { copyStartupRecoveryLog() }) {
+                        Text("Salin log pemulihan")
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Button(onClick = { recreate() }) { Text("Coba buka lagi") }
+                }
+              } else {
                 val activeAccount = accounts.firstOrNull { it.id == activeAccountId }
 
                 LaunchedEffect(activeAccountId, selectedHomeTab) {
-                    configureSystemBars(isHome = activeAccountId == null, homeTab = selectedHomeTab)
+                    safeStage("layar", {}) {
+                        configureSystemBars(isHome = activeAccountId == null, homeTab = selectedHomeTab)
+                    }
                     if (activeAccountId == null) {
                         val isTelemetryTab = selectedHomeTab == HomeTab.MONITOR
                         refreshTelemetry(probeNetwork = telemetry.museOnline == null, checkCookies = true)
                         if (selectedHomeTab == HomeTab.GROUP_ROOM) {
                             // Opening a group wakes its members in
                             // rotation (max 3 ready, serial actions).
-                            refreshGroupRoom()
-                            groupRoom.wakeActiveGroup()
+                            safeStage("grup", {}) { refreshGroupRoom() }
+                            safeStage("wake", {}) { groupRoom.wakeActiveGroup() }
                         } else if (
                             groupRoom.activeDispatchAccountIds.isEmpty() &&
                             groupRoom.callMemberIds.isEmpty()
@@ -779,8 +889,8 @@ class MainActivity : ComponentActivity() {
                             .toSet(),
                         activeDispatchAccountIds = groupRoom.activeDispatchAccountIds,
                         onWakeGroup = {
-                            refreshGroupRoom()
-                            groupRoom.wakeActiveGroup()
+                            safeStage("grup", {}) { refreshGroupRoom() }
+                            safeStage("wake", {}) { groupRoom.wakeActiveGroup() }
                             Toast.makeText(
                                 this@MainActivity,
                                 "Membangunkan semua anggota grup aktif...",
@@ -940,6 +1050,25 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
+                startupRecoveryText?.let { recovery ->
+                    Column(
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                            .padding(16.dp)
+                            .background(Color(0xFFFFF1D6), RoundedCornerShape(16.dp))
+                            .padding(14.dp)
+                    ) {
+                        Text("Mode aman startup", fontWeight = FontWeight.Bold)
+                        Text(recovery, fontSize = 13.sp)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Button(onClick = { copyStartupRecoveryLog() }) {
+                            Text("Salin log pemulihan")
+                        }
+                        Button(onClick = { startupRecoveryText = null }) {
+                            Text("Tutup")
+                        }
+                    }
+                }
+
                 AnimatedVisibility(
                     visible = showWarkopSplash,
                     exit = fadeOut(animationSpec = androidx.compose.animation.core.tween(180))
@@ -980,6 +1109,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 }
+              }
             }
         }
 
@@ -992,8 +1122,8 @@ class MainActivity : ComponentActivity() {
                 Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
                 startupWarningMessage = null
             }
-            requestNotificationPermissionIfNeeded()
-            if (backupScheduleDue()) {
+            safeStage("notifikasi", {}) { requestNotificationPermissionIfNeeded() }
+            if (safeStage("backup", { false }) { backupScheduleDue() }) {
                 Toast.makeText(
                     this@MainActivity,
                     "Backup ${backupSchedule.label.lowercase(Locale.ROOT)} sudah waktunya. " +
@@ -1002,8 +1132,9 @@ class MainActivity : ComponentActivity() {
                 ).show()
             }
             if (autoUpdateEnabled) {
-                checkForAppUpdate(manual = false)
+                safeStage("update", {}) { checkForAppUpdate(manual = false) }
             }
+            publishStartupRecovery()
             Log.i(
                 TAG,
                 "Startup UI ready in ${SystemClock.elapsedRealtime() - startupStartedAt} ms; " +
@@ -1046,6 +1177,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (startupCriticalFailure) return
+        safeStage("resume", {}) { onResumeSafe() }
+        publishStartupRecovery()
+    }
+
+    private fun onResumeSafe() {
         isAppForeground = true
         webViewManager.isAppInForeground = true
         val ramBudget = webViewManager.applySmartRamLimit(this)
@@ -1075,6 +1212,7 @@ class MainActivity : ComponentActivity() {
             requestedMaxWarm = maxWarmWebViews
         )
         webViewManager.maxWarmWebViews = eco.maxWarmWebViews
+        if (!::groupRoom.isInitialized) return
         groupRoom.setEcoModeLabel(EcoModePolicy.label(eco))
         groupRoom.setQueueCapacity(
             EcoModePolicy.readyCapacity(eco),
@@ -1090,11 +1228,11 @@ class MainActivity : ComponentActivity() {
         } ?: true
         groupRoom.setNetworkOnline(online)
         val currentId = activeAccountId
-        refreshGroupRoom()
+        safeStage("grup", {}) { refreshGroupRoom() }
         // Verify renderer/DOM before showing a page that sat idle: blank
         // pages enter controlled recovery instead of a white screen.
-        webViewManager.verifyOnResume()
-        startWakeLeaseLoop()
+        safeStage("webview", {}) { webViewManager.verifyOnResume() }
+        safeStage("wake", {}) { startWakeLeaseLoop() }
         if (groupRoom.activeDispatchAccountIds.isNotEmpty()) {
             webViewManager.nudgeWarmWebViews(groupRoom.activeDispatchAccountIds)
             groupRoom.refreshNow()
@@ -1103,7 +1241,7 @@ class MainActivity : ComponentActivity() {
             if (sessionStartElapsedMs == 0L) {
                 sessionStartElapsedMs = SystemClock.elapsedRealtime()
             }
-            webViewManager.resumeActiveWebView(currentId)
+            safeStage("webview", {}) { webViewManager.resumeActiveWebView(currentId) }
         } else {
             refreshTelemetry(probeNetwork = false, checkCookies = true)
             if (autoUpdateEnabled &&
@@ -1117,22 +1255,31 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         isAppForeground = false
         webViewManager.isAppInForeground = false
-        voiceCallManager.handleAppBackground()
-        flushActiveSessionDuration()
-        webViewManager.flushAllCookies()
+        if (::voiceCallManager.isInitialized) {
+            runCatching { voiceCallManager.handleAppBackground() }
+        }
+        runCatching { flushActiveSessionDuration() }
+        runCatching { webViewManager.flushAllCookies() }
         // Keep dispatch/call/wake-lease group WebViews running across brief
         // minimizes; everyone else (incl. outside-group) pauses/sleeps.
-        webViewManager.pauseAllWebViews(
-            exceptIds = groupRoom.activeDispatchAccountIds +
-                groupRoom.callMemberIds + webViewManager.leaseAccountIds
-        )
+        runCatching {
+            webViewManager.pauseAllWebViews(
+                exceptIds = if (::groupRoom.isInitialized) {
+                    groupRoom.activeDispatchAccountIds +
+                        groupRoom.callMemberIds + webViewManager.leaseAccountIds
+                } else {
+                    webViewManager.leaseAccountIds
+                }
+            )
+        }
         super.onPause()
     }
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        webViewManager.onTrimMemory(level)
-        warmAccountIds = webViewManager.warmAccountIds
+        runCatching { webViewManager.onTrimMemory(level) }
+        warmAccountIds = runCatching { webViewManager.warmAccountIds }
+            .getOrDefault(emptySet())
     }
 
     private fun refreshWebViewProtection() {
@@ -1199,7 +1346,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refreshGroupRoom() {
-        val cookies = webViewManager.accountsWithCookies(accounts.map { it.id })
+        if (!::groupRoom.isInitialized) return
+        val cookies = runCatching {
+            webViewManager.accountsWithCookies(accounts.map { it.id })
+        }.getOrDefault(emptySet())
         cookieAccountIds = cookies
         groupRoom.syncAccounts(accounts, cookies)
         if (::teamStore.isInitialized) {
@@ -1550,8 +1700,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refreshTelemetry(probeNetwork: Boolean, checkCookies: Boolean = true) {
+        if (!::telemetryCollector.isInitialized) return
         lifecycleScope.launch {
-            warmAccountIds = webViewManager.warmAccountIds
+          safeStage("telemetri", {}) {
+            warmAccountIds = runCatching { webViewManager.warmAccountIds }
+                .getOrDefault(emptySet())
             val detectedCookies = if (checkCookies) {
                 webViewManager.accountsWithCookies(accounts.map { it.id }).also {
                     cookieAccountIds = it
@@ -1559,9 +1712,13 @@ class MainActivity : ComponentActivity() {
             } else {
                 cookieAccountIds
             }
-            groupRoom.syncAccounts(accounts, detectedCookies)
-            if (checkCookies) {
-                dailyActivity = accountRepository.loadRecentDailyActivity()
+            if (::groupRoom.isInitialized) {
+                runCatching { groupRoom.syncAccounts(accounts, detectedCookies) }
+            }
+            if (checkCookies && ::accountRepository.isInitialized) {
+                dailyActivity = runCatching {
+                    accountRepository.loadRecentDailyActivity()
+                }.getOrDefault(dailyActivity)
             }
 
             val snapshot = withContext(Dispatchers.IO) {
@@ -1577,6 +1734,8 @@ class MainActivity : ComponentActivity() {
             if (probeNetwork) {
                 telemetry = telemetryCollector.probeMuseEndpoint(telemetry)
             }
+          }
+          publishStartupRecovery()
         }
     }
 
@@ -1864,7 +2023,8 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleNotificationIntent(intent)
+        safeStage("notifikasi", {}) { handleNotificationIntent(intent) }
+        publishStartupRecovery()
     }
 
     private fun handleNotificationIntent(intent: Intent?) {
@@ -2433,6 +2593,7 @@ class MainActivity : ComponentActivity() {
             updateStatusMessage = "Memeriksa rilis terbaru di GitHub..."
         }
         lifecycleScope.launch {
+          try {
             when (val result = GitHubUpdateManager.checkForUpdate(installedVersion)) {
                 is UpdateCheckResult.Available -> {
                     availableUpdate = result.info
@@ -2459,7 +2620,19 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+          } catch (error: Throwable) {
+            if (error is VirtualMachineError || error is ThreadDeath) throw error
+            startupIssues += StartupIssue(
+                "update",
+                "${error.javaClass.simpleName}: " +
+                    SafeStartupPolicy.redact(error.message)
+            )
+            startupCrashLog?.record(startupIssues.last())
+            publishStartupRecovery()
+            if (manual) updateStatusMessage = "Pemeriksaan update dilewati; aplikasi tetap dibuka."
+          } finally {
             isCheckingUpdate = false
+          }
         }
     }
 
@@ -2507,12 +2680,12 @@ class MainActivity : ComponentActivity() {
         sleepJobs.values.forEach { it.cancel() }
         sleepJobs.clear()
         if (::voiceCallManager.isInitialized) voiceCallManager.shutdown()
-        flushActiveSessionDuration()
-        pendingFileCallback?.onReceiveValue(null)
+        runCatching { flushActiveSessionDuration() }
+        runCatching { pendingFileCallback?.onReceiveValue(null) }
         pendingFileCallback = null
-        pendingWebPermissionRequest?.deny()
+        runCatching { pendingWebPermissionRequest?.deny() }
         pendingWebPermissionRequest = null
-        webViewManager.destroyAll()
+        runCatching { webViewManager.destroyAll() }
         super.onDestroy()
     }
 }

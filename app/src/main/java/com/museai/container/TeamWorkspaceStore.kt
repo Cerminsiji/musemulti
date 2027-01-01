@@ -33,6 +33,10 @@ class TeamWorkspaceStore(private val context: Context) {
     private val stateFile = File(baseDir, "workspace.json")
     private val filesDir = File(baseDir, "files")
 
+    /** Entries skipped by lenient decode; original copy quarantined. */
+    var skippedCorruptEntries: Int = 0
+        private set
+
     var state by mutableStateOf(loadInitial())
         private set
 
@@ -40,8 +44,9 @@ class TeamWorkspaceStore(private val context: Context) {
         private set
 
     init {
-        // Satu Meja board is shared by the team by default; analytics stay
-        // private until the owner opens them in the Izin tab.
+        // 1.9.14 safe startup: permission seeding/notifications/persist
+        // failures must never force-close the account UI.
+        runCatching {
         if (state.permissions.isEmpty()) {
             mutate { current ->
                 var next = current
@@ -58,6 +63,10 @@ class TeamWorkspaceStore(private val context: Context) {
                 }
                 next
             }
+        }
+        }.onFailure {
+            statusMessage = "Papan Kerja dibuka dalam mode aman; " +
+                "sebagian pengaturan tim belum diterapkan."
         }
     }
 
@@ -97,12 +106,33 @@ class TeamWorkspaceStore(private val context: Context) {
     private fun loadInitial(): TeamWorkspaceState {
         return try {
             if (!stateFile.exists()) return TeamWorkspaceState()
-            TeamWorkspaceCodec.decode(stateFile.readText())
-        } catch (error: Exception) {
-            // Corrupt state is quarantined, never silently overwritten.
+            val raw = stateFile.readText()
+            val result = TeamWorkspaceCodec.decodeLenient(raw)
+            skippedCorruptEntries = result.skippedEntries
+            if (result.skippedEntries > 0) {
+                // Quarantine a copy of the original per-section damage;
+                // valid board data stays loaded and usable.
+                runCatching {
+                    baseDir.mkdirs()
+                    File(
+                        baseDir,
+                        "workspace.partial-corrupt-" +
+                            "${System.currentTimeMillis()}.json"
+                    ).writeText(raw)
+                }
+            }
+            result.state
+        } catch (error: Throwable) {
+            if (error is VirtualMachineError || error is ThreadDeath) throw error
+            // Wholly corrupt state is quarantined, never overwritten.
             runCatching {
                 val stamp = System.currentTimeMillis()
-                stateFile.renameTo(File(baseDir, "workspace.corrupt-$stamp.json"))
+                if (!stateFile.renameTo(File(baseDir, "workspace.corrupt-$stamp.json"))) {
+                    stateFile.copyTo(
+                        File(baseDir, "workspace.corrupt-$stamp.json"),
+                        overwrite = false
+                    )
+                }
             }
             TeamWorkspaceState()
         }
@@ -121,6 +151,7 @@ class TeamWorkspaceStore(private val context: Context) {
     /** Apply a pure TeamLogic transform, persist atomically, notify new items. */
     fun mutate(transform: (TeamWorkspaceState) -> TeamWorkspaceState) {
         synchronized(lock) {
+          runCatching {
             val beforeIds = state.notifications.map { it.id }.toSet()
             val next = Warkop196Logic.escalateOverdueBlockers(transform(state))
             state = next
@@ -146,8 +177,12 @@ class TeamWorkspaceStore(private val context: Context) {
                 state = routed
                 runCatching { persistLocked(routed) }
             }
-            immediate.forEach { showAndroidNotification(it) }
-            maybeShowDigest()
+            immediate.forEach { runCatching { showAndroidNotification(it) } }
+            runCatching { maybeShowDigest() }
+          }.onFailure {
+              statusMessage = "Perubahan papan dilewati agar aplikasi tetap terbuka; " +
+                  "data lama tidak dihapus."
+          }
         }
     }
 

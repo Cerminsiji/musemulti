@@ -91,35 +91,53 @@ internal class VoiceCallManager(context: Context) {
         appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private var audioFocusRequest: AudioFocusRequest? = null
 
-    private val tts: TextToSpeech = TextToSpeech(appContext) { status ->
-        if (status == TextToSpeech.SUCCESS) {
-            applyLocaleLocked(null)
-            ttsReady = true
-            val pending = synchronized(lock) {
-                val p = pendingSpeak
-                pendingSpeak = null
-                p
+    // 1.9.14: TTS is created lazily on first speak(), never during app
+    // startup. A broken/absent speech engine must not force-close the
+    // account UI before it is even shown.
+    @Volatile
+    private var tts: TextToSpeech? = null
+
+    private fun ensureTts(): TextToSpeech? {
+        tts?.let { return it }
+        if (ttsFailed) return null
+        return synchronized(lock) {
+            tts?.let { return@synchronized it }
+            if (ttsFailed) return@synchronized null
+            val created = runCatching {
+                TextToSpeech(appContext) { status ->
+                    if (status == TextToSpeech.SUCCESS) {
+                        runCatching { applyLocaleLocked(null) }
+                        ttsReady = true
+                        val pending = synchronized(lock) {
+                            val p = pendingSpeak
+                            pendingSpeak = null
+                            p
+                        }
+                        if (pending != null) speak(pending.first, pending.second)
+                    } else {
+                        ttsFailed = true
+                        synchronized(lock) { pendingSpeak = null }
+                    }
+                }.apply {
+                    setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) {
+                            val accountId = utteranceId?.let { utteranceAccounts[it] } ?: return
+                            setSpeakingAccount(accountId)
+                        }
+                        override fun onDone(utteranceId: String?) = onUtteranceFinished(utteranceId)
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(utteranceId: String?) = onUtteranceFinished(utteranceId)
+                        override fun onError(utteranceId: String?, errorCode: Int) =
+                            onUtteranceFinished(utteranceId)
+                    })
+                }
+            }.getOrElse {
+                ttsFailed = true
+                null
             }
-            if (pending != null) speak(pending.first, pending.second)
-        } else {
-            ttsFailed = true
-            synchronized(lock) { pendingSpeak = null }
+            tts = created
+            created
         }
-    }.apply {
-        setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) {
-                val accountId = utteranceId?.let { utteranceAccounts[it] } ?: return
-                setSpeakingAccount(accountId)
-            }
-
-            override fun onDone(utteranceId: String?) = onUtteranceFinished(utteranceId)
-
-            @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) = onUtteranceFinished(utteranceId)
-
-            override fun onError(utteranceId: String?, errorCode: Int) =
-                onUtteranceFinished(utteranceId)
-        })
     }
 
     val isTtsReady: Boolean get() = ttsReady
@@ -178,12 +196,12 @@ internal class VoiceCallManager(context: Context) {
         val locale = profile?.localeTag
             ?.let { runCatching { Locale.forLanguageTag(it) }.getOrNull() }
             ?: Locale("id", "ID")
-        val result = runCatching { tts.setLanguage(locale) }
+        val result = runCatching { tts?.setLanguage(locale) }
             .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
         if (result == TextToSpeech.LANG_MISSING_DATA ||
             result == TextToSpeech.LANG_NOT_SUPPORTED
         ) {
-            runCatching { tts.language = Locale.getDefault() }
+            runCatching { tts?.language = Locale.getDefault() }
         }
     }
 
@@ -224,6 +242,7 @@ internal class VoiceCallManager(context: Context) {
     fun speak(accountId: String, rawText: String) {
         val clean = cleanForSpeech(rawText)
         if (clean.isEmpty()) return
+        ensureTts()
         if (!ttsReady) {
             if (!ttsFailed) {
                 synchronized(lock) { pendingSpeak = accountId to clean }
@@ -233,8 +252,8 @@ internal class VoiceCallManager(context: Context) {
         val profile = voiceProfile(accountId)
         synchronized(lock) {
             applyLocaleLocked(profile)
-            runCatching { tts.setPitch((profile.pitch ?: 1.0f).coerceIn(0.5f, 2.0f)) }
-            runCatching { tts.setSpeechRate((profile.speechRate ?: 1.0f).coerceIn(0.5f, 2.0f)) }
+            runCatching { tts?.setPitch((profile.pitch ?: 1.0f).coerceIn(0.5f, 2.0f)) }
+            runCatching { tts?.setSpeechRate((profile.speechRate ?: 1.0f).coerceIn(0.5f, 2.0f)) }
             requestAudioFocus()
             val chunks = chunkForSpeech(clean)
             chunks.forEachIndexed { index, chunk ->
@@ -242,12 +261,12 @@ internal class VoiceCallManager(context: Context) {
                     "warkop-${utteranceSeq.incrementAndGet()}-$index"
                 utteranceAccounts[utteranceId] = accountId
                 val result = runCatching {
-                    tts.speak(
+                    tts?.speak(
                         chunk,
                         if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD,
                         null,
                         utteranceId
-                    )
+                    ) ?: TextToSpeech.ERROR
                 }.getOrDefault(TextToSpeech.ERROR)
                 if (result == TextToSpeech.ERROR) {
                     utteranceAccounts.remove(utteranceId)
@@ -290,7 +309,7 @@ internal class VoiceCallManager(context: Context) {
     /** Stop reading aloud and clear the speaking indicator. */
     fun stop() {
         synchronized(lock) { pendingSpeak = null }
-        runCatching { tts.stop() }
+        runCatching { tts?.stop() }
         utteranceAccounts.clear()
         setSpeakingAccount(null)
         abandonAudioFocus()
@@ -591,7 +610,7 @@ internal class VoiceCallManager(context: Context) {
         cancelPushToTalk()
         stopPlayback()
         stop()
-        runCatching { tts.shutdown() }
+        runCatching { tts?.shutdown() }; tts = null; ttsReady = false
         ttsReady = false
     }
 

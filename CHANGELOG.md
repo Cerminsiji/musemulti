@@ -1,5 +1,13 @@
 # Change log
 
+## 1.9.14
+
+- Perbaikan force close saat baru membuka aplikasi: startup diisolasi per tahap, fitur opsional yang gagal dimatikan sementara, dan daftar akun tetap dibuka.
+- Suara bacaan (TTS), telemetri, pemeriksaan update, wake lease, dan tujuan notifikasi tidak lagi bisa menjatuhkan UI utama.
+- Layar pemulihan manusiawi dengan log lokal yang bisa disalin, tanpa cookie atau kredensial; data akun, papan, dan sesi tidak dihapus.
+- Data Papan Kerja korup ditoleransi per entri: entri rusak dilewati dan salinan aslinya dikarantina, entri valid tetap terbaca.
+- Aturan minify release diperkuat untuk enum tersimpan, JSON, dan bridge WebView.
+
 ## 1.9.13
 
 - Status antrean satu sumber kebenaran: akun gagal tidak lagi tampil sedang beraksi, tombol Status menghitung yang benar-benar jalan, banner menyebut siapa beraksi sejak kapan, siapa antre, dan siapa gagal.

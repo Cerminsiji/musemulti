@@ -16,3 +16,16 @@
 -keepclassmembers class * extends android.webkit.WebViewClient {
     public *;
 }
+
+# 1.9.14 release-startup safety: persisted enum names are read back with
+# valueOf(), JSON codecs use org.json directly, and WebView bridge /
+# profile classes are reached through framework callbacks. Keep those
+# entry points stable under minify + shrinkResources.
+-keepclassmembers enum * {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
+-keep class org.json.** { *; }
+-dontwarn org.json.**
+-keep class com.museai.container.**$* { *; }
+-keepattributes Signature,InnerClasses,EnclosingMethod,Exceptions

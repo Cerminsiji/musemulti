@@ -1747,6 +1747,26 @@ object TeamLogic {
 /** JSON codec. Schema-versioned so future sync/migration stays safe. */
 object TeamWorkspaceCodec {
 
+    /** Lenient decode outcome: valid entries kept, corrupt ones counted. */
+    data class DecodeResult(val state: TeamWorkspaceState, val skippedEntries: Int)
+
+    @Volatile
+    private var lastSkippedEntries: Int = 0
+
+    /**
+     * 1.9.14: only JSON objects survive; a corrupt/non-object entry is
+     * skipped and counted instead of quarantining the whole board.
+     */
+    private fun objects(array: JSONArray?): List<JSONObject> {
+        if (array == null) return emptyList()
+        val out = ArrayList<JSONObject>(array.length())
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i)
+            if (item == null) lastSkippedEntries++ else out += item
+        }
+        return out
+    }
+
     fun encode(state: TeamWorkspaceState): String {
         val root = JSONObject()
         root.put("schemaVersion", state.schemaVersion)
@@ -2010,8 +2030,7 @@ object TeamWorkspaceCodec {
 
     private fun parseHistory(array: JSONArray?): List<TeamHistoryEntry> {
         if (array == null) return emptyList()
-        return List(array.length()) { i ->
-            val o = array.getJSONObject(i)
+        return objects(array).map { o ->
             TeamHistoryEntry(
                 o.optLong("at"), o.optString("actor"),
                 o.optString("action"), o.optString("detail")
@@ -2019,12 +2038,14 @@ object TeamWorkspaceCodec {
         }
     }
 
-    fun decode(raw: String): TeamWorkspaceState {
+    fun decode(raw: String): TeamWorkspaceState = decodeLenient(raw).state
+
+    fun decodeLenient(raw: String): DecodeResult {
+        lastSkippedEntries = 0
         val root = JSONObject(raw)
         // Migration hook: unknown older schemas decode leniently field by field.
         val tasks = root.optJSONArray("tasks")?.let { array ->
-            List(array.length()) { i ->
-                val o = array.getJSONObject(i)
+            objects(array).map { o ->
                 TeamTask(
                     id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
                     groupId = o.optString("groupId"),
@@ -2060,8 +2081,7 @@ object TeamWorkspaceCodec {
             }
         } ?: emptyList()
         val locks = root.optJSONArray("locks")?.let { array ->
-            List(array.length()) { i ->
-                val o = array.getJSONObject(i)
+            objects(array).map { o ->
                 EditorLock(
                     o.optString("surfaceKey"), o.optString("holderAccountId"),
                     o.optString("holderLabel"), o.optLong("acquiredAt"),
@@ -2070,11 +2090,9 @@ object TeamWorkspaceCodec {
             }
         } ?: emptyList()
         val files = root.optJSONArray("files")?.let { array ->
-            List(array.length()) { i ->
-                val o = array.getJSONObject(i)
+            objects(array).map { o ->
                 val versions = o.optJSONArray("versions")?.let { va ->
-                    List(va.length()) { j ->
-                        val v = va.getJSONObject(j)
+                    objects(va).mapIndexed { j, v ->
                         TeamFileVersion(
                             version = v.optInt("version", j + 1),
                             sha256 = v.optString("sha256"),
@@ -2109,8 +2127,7 @@ object TeamWorkspaceCodec {
             }
         } ?: emptyList()
         val receipts = root.optJSONArray("receipts")?.let { array ->
-            List(array.length()) { i ->
-                val o = array.getJSONObject(i)
+            objects(array).map { o ->
                 FileReceipt(
                     id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
                     fileId = o.optString("fileId"),
@@ -2128,8 +2145,7 @@ object TeamWorkspaceCodec {
             }
         } ?: emptyList()
         val decisions = root.optJSONArray("decisions")?.let { array ->
-            List(array.length()) { i ->
-                val o = array.getJSONObject(i)
+            objects(array).map { o ->
                 TeamDecision(
                     id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
                     groupId = o.optString("groupId"),
@@ -2150,8 +2166,7 @@ object TeamWorkspaceCodec {
             }
         } ?: emptyList()
         val permissions = root.optJSONArray("permissions")?.let { array ->
-            List(array.length()) { i ->
-                val o = array.getJSONObject(i)
+            objects(array).map { o ->
                 SharePermission(
                     category = runCatching {
                         TeamDataCategory.valueOf(o.optString("category"))
@@ -2164,8 +2179,7 @@ object TeamWorkspaceCodec {
             }
         } ?: emptyList()
         val approvals = root.optJSONArray("approvals")?.let { array ->
-            List(array.length()) { i ->
-                val o = array.getJSONObject(i)
+            objects(array).map { o ->
                 val uses = o.optJSONArray("useTimestamps")?.let { ua ->
                     List(ua.length()) { j -> ua.optLong(j) }
                 } ?: emptyList()
@@ -2186,8 +2200,7 @@ object TeamWorkspaceCodec {
             }
         } ?: emptyList()
         val notifications = root.optJSONArray("notifications")?.let { array ->
-            List(array.length()) { i ->
-                val o = array.getJSONObject(i)
+            objects(array).map { o ->
                 TeamNotification(
                     id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
                     kind = runCatching {
@@ -2203,29 +2216,22 @@ object TeamWorkspaceCodec {
                 )
             }
         } ?: emptyList()
-        return TeamWorkspaceState(
+        val decodedState = TeamWorkspaceState(
             schemaVersion = TeamWorkspaceState.CURRENT_SCHEMA,
             tasks = tasks, locks = locks, files = files, receipts = receipts,
             decisions = decisions, permissions = permissions,
             approvals = approvals, notifications = notifications,
             connectors = root.optJSONArray("connectors")?.let { array ->
-                List(array.length()) { i ->
-                    ConnectorCodec.decodeConnector(array.getJSONObject(i))
-                }.filterNot { ConnectorLogic.isRemovedDriveConnector(it) }
+                objects(array).mapNotNull { runCatching { ConnectorCodec.decodeConnector(it) }.getOrElse { lastSkippedEntries++; null } }.filterNot { ConnectorLogic.isRemovedDriveConnector(it) }
             } ?: emptyList(),
             connectorReceipts = root.optJSONArray("connectorReceipts")?.let { array ->
-                List(array.length()) { i ->
-                    ConnectorCodec.decodeReceipt(array.getJSONObject(i))
-                }
+                objects(array).mapNotNull { runCatching { ConnectorCodec.decodeReceipt(it) }.getOrElse { lastSkippedEntries++; null } }
             } ?: emptyList(),
             connectorPermissions = root.optJSONArray("connectorPermissions")?.let { array ->
-                List(array.length()) { i ->
-                    ConnectorCodec.decodePermission(array.getJSONObject(i))
-                }
+                objects(array).mapNotNull { runCatching { ConnectorCodec.decodePermission(it) }.getOrElse { lastSkippedEntries++; null } }
             } ?: emptyList(),
             roleCards = root.optJSONArray("roleCards")?.let { array ->
-                List(array.length()) { i ->
-                    val o = array.getJSONObject(i)
+                objects(array).map { o ->
                     TeamRoleCard(
                         accountId = o.optString("accountId"),
                         name = o.optString("name"),
@@ -2244,8 +2250,7 @@ object TeamWorkspaceCodec {
             // Legacy driveFolderUri/driveFolderName keys are ignored on
             // purpose: the Google Drive connector was removed in 1.9.1.
             boardUpdates = root.optJSONArray("boardUpdates")?.let { array ->
-                List(array.length()) { i ->
-                    val o = array.getJSONObject(i)
+                objects(array).map { o ->
                     BoardSourceUpdate(
                         id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
                         groupId = o.optString("groupId"),
@@ -2261,8 +2266,7 @@ object TeamWorkspaceCodec {
                 }
             } ?: emptyList(),
             pendingConfirmations = root.optJSONArray("pendingConfirmations")?.let { array ->
-                List(array.length()) { i ->
-                    val o = array.getJSONObject(i)
+                objects(array).map { o ->
                     PendingBoardConfirmation(
                         id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
                         groupId = o.optString("groupId"),
@@ -2295,29 +2299,29 @@ object TeamWorkspaceCodec {
                     .filter { it.isNotBlank() }
             } ?: emptyList(),
             migratedLegacyGroupId = root.optString("migratedLegacyGroupId"),
-            outbox = root.optJSONArray("outbox")?.let { array -> List(array.length()) { i -> val o=array.getJSONObject(i)
+            outbox = root.optJSONArray("outbox")?.let { array -> objects(array).map { o ->
                 OutboxEntry(o.optString("messageId").ifBlank{UUID.randomUUID().toString()},o.optString("groupId"),o.optLong("rootMessageId"),
                 o.optString("senderAccountId"),o.optString("senderLabel"),o.optString("recipientAccountId"),o.optString("recipientLabel"),
                 o.optString("text"),OutboxStatus.fromName(o.optString("status")),o.optInt("attempts"),o.optLong("createdAt"),
                 o.optLong("updatedAt"),o.optLong("nextRetryAt"),o.optString("lastError"),o.optInt("relayDepth")) } } ?: emptyList(),
-            messageReceipts = root.optJSONArray("messageReceipts")?.let { array -> List(array.length()) { i -> val o=array.getJSONObject(i)
+            messageReceipts = root.optJSONArray("messageReceipts")?.let { array -> objects(array).map { o ->
                 MessageReceipt(o.optString("id").ifBlank{UUID.randomUUID().toString()},o.optString("messageId"),o.optString("groupId"),
                 o.optString("senderLabel"),o.optString("recipientAccountId"),o.optString("recipientLabel"),o.optLong("at"),o.optString("detail")) } } ?: emptyList(),
-            wakeEvents = root.optJSONArray("wakeEvents")?.let { array -> List(array.length()) { i -> val o=array.getJSONObject(i)
+            wakeEvents = root.optJSONArray("wakeEvents")?.let { array -> objects(array).map { o ->
                 WakeEvent(o.optString("groupId"),o.optString("senderAccountId"),o.optString("targetAccountId"),o.optLong("at")) } } ?: emptyList(),
-            heldWakes = root.optJSONArray("heldWakes")?.let { array -> List(array.length()) { i -> val o=array.getJSONObject(i)
+            heldWakes = root.optJSONArray("heldWakes")?.let { array -> objects(array).map { o ->
                 HeldWake(o.optString("id").ifBlank{UUID.randomUUID().toString()},o.optString("groupId"),o.optString("senderAccountId"),
                 o.optString("senderLabel"),o.optString("targetAccountId"),o.optString("targetLabel"),o.optString("messageId"),
                 o.optString("text"),o.optLong("rootMessageId"),o.optInt("relayDepth"),o.optString("reason"),o.optLong("heldAt"),o.optLong("releaseAt")) } } ?: emptyList(),
-            digestEntries = root.optJSONArray("digestEntries")?.let { array -> List(array.length()) { i -> val o=array.getJSONObject(i)
+            digestEntries = root.optJSONArray("digestEntries")?.let { array -> objects(array).map { o ->
                 DigestEntry(o.optString("id").ifBlank{UUID.randomUUID().toString()},o.optString("groupId"),o.optString("kind"),
                 o.optString("title"),o.optString("body"),o.optLong("at"),o.optString("dedupeKey")) } } ?: emptyList(),
             lastDigestAtEpochMs = root.optLong("lastDigestAt"),
             importedSkills = root.optJSONArray("importedSkills")?.let { array ->
-                List(array.length()) { SkillCodec.decode(array.getJSONObject(it)) }
+                objects(array).mapNotNull { runCatching { SkillCodec.decode(it) }.getOrElse { lastSkippedEntries++; null } }
             } ?: emptyList(),
             networkLinks = root.optJSONArray("networkLinks")?.let { array ->
-                List(array.length()) { NetworkCodec.decode(array.getJSONObject(it)) }
+                objects(array).mapNotNull { runCatching { NetworkCodec.decode(it) }.getOrElse { lastSkippedEntries++; null } }
             } ?: emptyList(),
             networkOptInGroups = root.optJSONArray("networkOptInGroups")
                 ?.let { array ->
@@ -2325,5 +2329,6 @@ object TeamWorkspaceCodec {
                         .filter { it.isNotBlank() }
                 } ?: emptyList()
         )
+        return DecodeResult(decodedState, lastSkippedEntries)
     }
 }
