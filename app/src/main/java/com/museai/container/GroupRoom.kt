@@ -153,16 +153,18 @@ internal class GroupRoom(
         private set
     var ecoShortLabel by mutableStateOf("")
         private set
-    var networkOnline by mutableStateOf(true)
-        private set
+    /** Backing property: an explicit setNetworkOnline() fun would clash
+     *  with the var setter's JVM signature (platform declaration clash). */
+    private var networkOnlineState by mutableStateOf(true)
+    val networkOnline: Boolean get() = networkOnlineState
     fun setQueueCapacity(capacity: Int, ecoLabel: String = "") {
         queueCapacity = capacity.coerceIn(1, WakeQueuePolicy.MAX_ACTIVE)
         ecoShortLabel = ecoLabel
         publishAggregateStatus()
     }
     fun setNetworkOnline(online: Boolean) {
-        if (networkOnline != online) {
-            networkOnline = online
+        if (networkOnlineState != online) {
+            networkOnlineState = online
             publishAggregateStatus()
         }
     }
