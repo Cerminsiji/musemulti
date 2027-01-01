@@ -430,6 +430,37 @@ private fun Warkop196Section(
                                 put("accentId", account.accentId)
                                 put("avatarIconId", account.avatarIconId)
                                 put("isPinned", account.isPinned)
+                                put("sortOrder", account.sortOrder)
+                                put("status", account.status.name)
+                                put("targetUrl", account.targetUrl)
+                                put("lastOpenedText", account.lastOpenedText)
+                                put(
+                                    "sessionExpired",
+                                    account.sessionExpired
+                                )
+                                account.usageQuota?.let { quota ->
+                                    put(
+                                        "usageQuota",
+                                        org.json.JSONObject().apply {
+                                            put("planName", quota.planName)
+                                            quota.weeklyUsedPercent?.let {
+                                                put("weeklyUsedPercent", it)
+                                            }
+                                            put(
+                                                "weeklyResetText",
+                                                quota.weeklyResetText
+                                            )
+                                            put(
+                                                "syncedAtEpochMs",
+                                                quota.syncedAtEpochMs
+                                            )
+                                            put(
+                                                "syncedAtText",
+                                                quota.syncedAtText
+                                            )
+                                        }
+                                    )
+                                }
                             })
                         }
                     }
@@ -631,8 +662,9 @@ private fun Warkop196Section(
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            "Backup terenkripsi papan + grup + metadata akun. " +
-                "Tanpa cookie sesi/kredensial. Passphrase hilang = " +
+            "Backup terenkripsi papan + grup + metadata akun " +
+                "(nama, pin, urutan, weekly). Cookie sesi login ada " +
+                "di Pengaturan → Backup Lokal. Passphrase hilang = " +
                 "backup tidak bisa dibuka.",
             fontSize = 11.sp, color = MuseColors.TextSecondary
         )

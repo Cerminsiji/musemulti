@@ -195,7 +195,13 @@ class AccountRepository(context: Context) {
         prefs.edit().putString(KEY_ACCOUNTS, array.toString()).apply()
     }
 
-    /** Safe configuration export: no cookies, passwords, tokens, avatar files, or session data. */
+    /**
+     * Account metadata export (1.9.12): name, pin, order, weekly, status,
+     * schedule, and per-account settings. Session cookies are added by
+     * the caller only inside the encrypted envelope; passwords are never
+     * stored by the app and cannot be exported. Avatar photo files stay
+     * local (only the icon/accent reference travels).
+     */
     fun exportConfigJson(accounts: List<MuseAccount>): JSONArray {
         val array = JSONArray()
         accounts.forEach { account ->
@@ -208,6 +214,35 @@ class AccountRepository(context: Context) {
                 put("targetUrl", sanitizeTargetUrl(account.targetUrl))
                 put("isPinned", account.isPinned)
                 put("sortOrder", account.sortOrder)
+                put("lastOpenedText", account.lastOpenedText)
+                put("openCount", account.openCount)
+                put("totalSessionSeconds", account.totalSessionSeconds)
+                put("lastOpenedEpochMs", account.lastOpenedEpochMs)
+                account.detectedName?.let { put("detectedName", it) }
+                account.vmState?.let { put("vmState", it) }
+                account.vmName?.let { put("vmName", it) }
+                put("sessionExpired", account.sessionExpired)
+                put("unreadCount", account.unreadCount)
+                put("pendingApprovalsCount", account.pendingApprovalsCount)
+                if (account.scheduledTasks.isNotEmpty()) {
+                    put("scheduledTasks", JSONArray(account.scheduledTasks))
+                }
+                account.usageQuota?.let { quota ->
+                    put("usageQuota", JSONObject().apply {
+                        put("planName", quota.planName)
+                        quota.weeklyUsedPercent?.let {
+                            put("weeklyUsedPercent", it)
+                        }
+                        put("weeklyResetText", quota.weeklyResetText)
+                        quota.additionalUsedPercent?.let {
+                            put("additionalUsedPercent", it)
+                        }
+                        put("additionalLeftText", quota.additionalLeftText)
+                        put("additionalPermanent", quota.additionalPermanent)
+                        put("syncedAtEpochMs", quota.syncedAtEpochMs)
+                        put("syncedAtText", quota.syncedAtText)
+                    })
+                }
             })
         }
         return array
@@ -250,7 +285,37 @@ class AccountRepository(context: Context) {
                     targetUrl = targetUrl,
                     isPinned = obj.optBoolean("isPinned", current.isPinned),
                     sortOrder = obj.optInt("sortOrder", current.sortOrder)
-                        .coerceIn(0, 10_000)
+                        .coerceIn(0, 10_000),
+                    lastOpenedText = obj.optString(
+                        "lastOpenedText", current.lastOpenedText
+                    ).take(80),
+                    openCount = obj.optInt("openCount", current.openCount)
+                        .coerceAtLeast(0),
+                    totalSessionSeconds = obj.optLong(
+                        "totalSessionSeconds", current.totalSessionSeconds
+                    ).coerceAtLeast(0L),
+                    lastOpenedEpochMs = obj.optLong(
+                        "lastOpenedEpochMs", current.lastOpenedEpochMs
+                    ).coerceAtLeast(0L),
+                    detectedName = obj.optString("detectedName", "")
+                        .takeIf { it.isNotBlank() } ?: current.detectedName,
+                    vmState = obj.optString("vmState", "")
+                        .takeIf { it.isNotBlank() } ?: current.vmState,
+                    vmName = obj.optString("vmName", "")
+                        .takeIf { it.isNotBlank() } ?: current.vmName,
+                    sessionExpired = obj.optBoolean(
+                        "sessionExpired", current.sessionExpired
+                    ),
+                    unreadCount = obj.optInt(
+                        "unreadCount", current.unreadCount
+                    ).coerceAtLeast(0),
+                    pendingApprovalsCount = obj.optInt(
+                        "pendingApprovalsCount",
+                        current.pendingApprovalsCount
+                    ).coerceAtLeast(0),
+                    scheduledTasks = importedScheduledTasks(obj)
+                        ?: current.scheduledTasks,
+                    usageQuota = importedUsageQuota(obj) ?: current.usageQuota
                 )
             } else {
                 if (byId.size >= MAX_ACCOUNTS) continue
@@ -270,12 +335,76 @@ class AccountRepository(context: Context) {
                     ),
                     targetUrl = targetUrl,
                     isPinned = obj.optBoolean("isPinned", false),
-                    sortOrder = obj.optInt("sortOrder", byId.size).coerceIn(0, 10_000)
+                    sortOrder = obj.optInt("sortOrder", byId.size).coerceIn(0, 10_000),
+                    lastOpenedText = obj.optString(
+                        "lastOpenedText", "Belum dibuka"
+                    ).take(80),
+                    openCount = obj.optInt("openCount", 0).coerceAtLeast(0),
+                    totalSessionSeconds = obj.optLong(
+                        "totalSessionSeconds", 0L
+                    ).coerceAtLeast(0L),
+                    lastOpenedEpochMs = obj.optLong(
+                        "lastOpenedEpochMs", 0L
+                    ).coerceAtLeast(0L),
+                    detectedName = obj.optString("detectedName", "")
+                        .takeIf { it.isNotBlank() },
+                    vmState = obj.optString("vmState", "")
+                        .takeIf { it.isNotBlank() },
+                    vmName = obj.optString("vmName", "")
+                        .takeIf { it.isNotBlank() },
+                    sessionExpired = obj.optBoolean("sessionExpired", false),
+                    unreadCount = obj.optInt("unreadCount", 0)
+                        .coerceAtLeast(0),
+                    pendingApprovalsCount = obj.optInt(
+                        "pendingApprovalsCount", 0
+                    ).coerceAtLeast(0),
+                    scheduledTasks = importedScheduledTasks(obj)
+                        ?: emptyList(),
+                    usageQuota = importedUsageQuota(obj)
                 )
             }
         }
         return byId.values.toList()
     }
+
+    private fun importedScheduledTasks(obj: JSONObject): List<String>? =
+        obj.optJSONArray("scheduledTasks")?.let { arr ->
+            buildList(arr.length()) {
+                for (j in 0 until minOf(arr.length(), 50)) {
+                    val item = arr.optString(j, "").trim().take(200)
+                    if (item.isNotEmpty()) add(item)
+                }
+            }
+        }
+
+    private fun importedUsageQuota(obj: JSONObject): MuseUsageQuota? =
+        obj.optJSONObject("usageQuota")?.let { q ->
+            MuseUsageQuota(
+                planName = q.optString("planName", ""),
+                weeklyUsedPercent = if (
+                    q.has("weeklyUsedPercent") && !q.isNull("weeklyUsedPercent")
+                ) {
+                    q.optInt("weeklyUsedPercent").coerceIn(0, 100)
+                } else {
+                    null
+                },
+                weeklyResetText = q.optString("weeklyResetText", ""),
+                additionalUsedPercent = if (
+                    q.has("additionalUsedPercent") &&
+                    !q.isNull("additionalUsedPercent")
+                ) {
+                    q.optInt("additionalUsedPercent").coerceIn(0, 100)
+                } else {
+                    null
+                },
+                additionalLeftText = q.optString("additionalLeftText", ""),
+                additionalPermanent = q.optBoolean(
+                    "additionalPermanent", false
+                ),
+                syncedAtEpochMs = q.optLong("syncedAtEpochMs", 0L),
+                syncedAtText = q.optString("syncedAtText", "")
+            )
+        }
 
     private fun uniquifyLabel(
         label: String,

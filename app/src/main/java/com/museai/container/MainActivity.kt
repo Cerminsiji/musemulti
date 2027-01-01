@@ -251,6 +251,8 @@ class MainActivity : ComponentActivity() {
     // are never persisted, logged, or included in diagnostics.
     private var rendererDeadAccountIds by mutableStateOf<Set<String>>(emptySet())
     private var backupEncryptionEnabled by mutableStateOf(false)
+    /** 1.9.12 explicit per-export opt-in; never persisted. */
+    private var backupIncludeSessionCookies by mutableStateOf(false)
     private var backupPassphrase by mutableStateOf("")
     private var backupSchedule by mutableStateOf(BackupSchedule.OFF)
     private var lastBackupEpochMs by mutableStateOf(0L)
@@ -496,10 +498,20 @@ class MainActivity : ComponentActivity() {
                         val isTelemetryTab = selectedHomeTab == HomeTab.MONITOR
                         refreshTelemetry(probeNetwork = telemetry.museOnline == null, checkCookies = true)
                         if (selectedHomeTab == HomeTab.GROUP_ROOM) {
-                            // Selecting/opening a group activates every
-                            // member, staged by wakeGroupMembers for RAM.
+                            // Opening a group wakes its members in
+                            // rotation (max 3 ready, serial actions).
                             refreshGroupRoom()
                             groupRoom.wakeActiveGroup()
+                        } else if (
+                            groupRoom.activeDispatchAccountIds.isEmpty() &&
+                            groupRoom.callMemberIds.isEmpty()
+                        ) {
+                            // 1.9.12: the account list (and other tabs)
+                            // must not wake everyone. Cancel pending
+                            // group wakes; already-warm accounts follow
+                            // the normal sleep rules.
+                            groupWakeJob?.cancel()
+                            groupWakeJob = null
                         }
                         if (isTelemetryTab) {
                             while (activeAccountId == null && selectedHomeTab == HomeTab.MONITOR) {
@@ -614,29 +626,16 @@ class MainActivity : ComponentActivity() {
                                     refreshGroupRoom()
                                 },
                                 onRestoreAccountMeta = { accountsJson ->
-                                    // Metadata only for existing accounts;
-                                    // never cookies/sessions.
-                                    for (i in 0 until accountsJson.length()) {
-                                        val o = accountsJson.optJSONObject(i)
-                                            ?: continue
-                                        val id = o.optString("id")
-                                        if (accounts.none { it.id == id }) {
-                                            continue
-                                        }
-                                        updateAccountField(id) { account ->
-                                            account.copy(
-                                                label = o.optString("label")
-                                                    .ifBlank { account.label },
-                                                accentId = o.optString("accentId")
-                                                    .ifBlank { account.accentId },
-                                                avatarIconId = o.optString("avatarIconId")
-                                                    .ifBlank { account.avatarIconId },
-                                                isPinned = o.optBoolean(
-                                                    "isPinned", account.isPinned
-                                                )
-                                            )
-                                        }
-                                    }
+                                    // 1.9.12: merge account metadata by
+                                    // ID, creating accounts that are
+                                    // missing; never cookies/sessions
+                                    // from the board backup.
+                                    accounts = accountRepository
+                                        .importConfigJson(
+                                            accountsJson, accounts
+                                        )
+                                    accountRepository.saveAccounts(accounts)
+                                    refreshGroupRoom()
                                 }
                             )
                         },
@@ -743,7 +742,18 @@ class MainActivity : ComponentActivity() {
                         },
                         onClearWebViewCache = { clearWebViewCache() },
                         onExportBackup = {
-                            if (backupEncryptionEnabled && backupPassphrase.length < 8) {
+                            val sessionRefusal =
+                                AccountSessionBackup.exportRefusalReason(
+                                    backupIncludeSessionCookies,
+                                    backupEncryptionEnabled,
+                                    backupPassphrase.length
+                                )
+                            if (sessionRefusal != null) {
+                                Toast.makeText(
+                                    this@MainActivity, sessionRefusal,
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            } else if (backupEncryptionEnabled && backupPassphrase.length < 8) {
                                 Toast.makeText(
                                     this@MainActivity,
                                     "Isi passphrase backup minimal 8 karakter dulu di Pengaturan.",
@@ -804,9 +814,28 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         backupEncryptionEnabled = backupEncryptionEnabled,
+                        backupIncludeSessionCookies =
+                            backupIncludeSessionCookies,
+                        onToggleBackupIncludeSessionCookies = { enabled ->
+                            backupIncludeSessionCookies = enabled
+                            if (enabled) {
+                                // Session cookies only ever leave inside
+                                // the encrypted envelope.
+                                backupEncryptionEnabled = true
+                                getSharedPreferences(
+                                    "muse_app_prefs", MODE_PRIVATE
+                                ).edit()
+                                    .putBoolean(
+                                        "backup_encryption_enabled", true
+                                    ).apply()
+                            }
+                        },
                         onToggleBackupEncryption = { enabled ->
                             backupEncryptionEnabled = enabled
-                            if (!enabled) backupPassphrase = ""
+                            if (!enabled) {
+                                backupPassphrase = ""
+                                backupIncludeSessionCookies = false
+                            }
                             getSharedPreferences("muse_app_prefs", MODE_PRIVATE)
                                 .edit()
                                 .putBoolean("backup_encryption_enabled", enabled)
@@ -1214,6 +1243,17 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun wakeLeaseAgentsStaged() {
+        // 1.9.12: no new wakes from the account list. Lease owners wake
+        // in rotation when the group is opened, or while a dispatch/call
+        // action is genuinely running.
+        if (!GroupWakeGatePolicy.mayInitiateGroupWake(
+                selectedHomeTab.name,
+                groupRoom.activeDispatchAccountIds.size,
+                groupRoom.callMemberIds.size
+            )
+        ) {
+            return
+        }
         val leaseIds = webViewManager.leaseAccountIds
         if (leaseIds.isEmpty()) return
         val sleeping = groupRoom.members.filter { member ->
@@ -1341,8 +1381,10 @@ class MainActivity : ComponentActivity() {
                         groupRoom.activeDispatchAccountIds) 2 else 0) +
                     (if (member.account.id in groupRoom.callMemberIds) 1 else 0)
             }
-            val wakeLimit = maxOf(maxWarmWebViews, leaseIds.size)
-                .coerceAtLeast(1)
+            val wakeLimit = minOf(
+                WakeQueuePolicy.MAX_ACTIVE,
+                maxOf(maxWarmWebViews, leaseIds.size)
+            ).coerceAtLeast(1)
             val toWake = ordered.take(wakeLimit)
             ordered.drop(wakeLimit).forEach { member ->
                 groupRoom.setMemberWakeStatus(
@@ -1884,10 +1926,28 @@ class MainActivity : ComponentActivity() {
     private fun buildBackupJson(): String {
         return JSONObject().apply {
             put("format", "warkop-muse-backup")
-            put("formatVersion", 1)
+            put("formatVersion", 2)
             put("exportedAtEpochMs", System.currentTimeMillis())
             put("appVersion", installedVersion)
             put("accounts", accountRepository.exportConfigJson(accounts))
+            if (backupIncludeSessionCookies) {
+                // Opt-in only; buildBackupExportText refuses to emit
+                // this unencrypted. Values never reach logs/previews.
+                put(
+                    "sessionCookies",
+                    AccountSessionBackup.encode(
+                        webViewManager.exportSessionCookies(
+                            accounts.map { it.id }
+                        )
+                    )
+                )
+                put(
+                    "sessionWarning",
+                    "Berisi cookie sesi login. Siapa pun dengan file " +
+                        "dan passphrase dapat masuk akun. Cookie bisa " +
+                        "kedaluwarsa/dicabut server."
+                )
+            }
             put("group", groupRoom.exportBackupJson())
             put("settings", JSONObject().apply {
                 put("themeMode", themeMode.name)
@@ -1928,6 +1988,12 @@ class MainActivity : ComponentActivity() {
     // ---- 1.8.0 encrypted / scheduled backup + safe restore ----
 
     private fun buildBackupExportText(): String {
+        val refusal = AccountSessionBackup.exportRefusalReason(
+            backupIncludeSessionCookies,
+            backupEncryptionEnabled,
+            backupPassphrase.length
+        )
+        require(refusal == null) { refusal ?: "Backup sesi ditolak" }
         val plain = buildBackupJson()
         if (!backupEncryptionEnabled) return plain
         require(backupPassphrase.length >= 8) {
@@ -2042,6 +2108,9 @@ class MainActivity : ComponentActivity() {
             groupCount = 1
         }
         val exportedAt = root.optLong("exportedAtEpochMs", 0L)
+        val sessionSummary = AccountSessionBackup.summary(
+            root.optJSONArray("sessionCookies")
+        )
         return BackupRestorePreview(
             accountCount = root.optJSONArray("accounts")?.length() ?: 0,
             groupCount = groupCount,
@@ -2052,7 +2121,9 @@ class MainActivity : ComponentActivity() {
             } else {
                 ""
             },
-            encrypted = encrypted
+            encrypted = encrypted,
+            sessionAccountCount = sessionSummary.accountCount,
+            sessionCookieCount = sessionSummary.cookieCount
         )
     }
 
@@ -2135,6 +2206,28 @@ class MainActivity : ComponentActivity() {
                 accounts = accountRepository.importConfigJson(array, accounts)
                 accountRepository.saveAccounts(accounts)
             }
+            // 1.9.12: restore session cookies into profiles without
+            // waking any WebView. Merge by account+domain+name.
+            val sessionEntries = AccountSessionBackup.decode(
+                root.optJSONArray("sessionCookies"),
+                accounts.map { it.id }.toSet()
+            )
+            val restoredSessions = if (sessionEntries.isNotEmpty()) {
+                webViewManager.restoreSessionCookies(sessionEntries)
+            } else {
+                0 to 0
+            }
+            if (restoredSessions.second > 0) {
+                refreshGroupRoom()
+                Toast.makeText(
+                    this@MainActivity,
+                    "Sesi login dipulihkan untuk " +
+                        "${restoredSessions.first} akun " +
+                        "(${restoredSessions.second} cookie). Server " +
+                        "masih bisa menolak sesi yang kedaluwarsa.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
             root.optJSONObject("settings")?.let { settings ->
                 themeMode = ThemeMode.entries.firstOrNull {
                     it.name == settings.optString("themeMode", themeMode.name)
@@ -2173,7 +2266,9 @@ class MainActivity : ComponentActivity() {
                 groupRoom.importBackupJson(group) { result ->
                     result.onSuccess { added ->
                         refreshGroupRoom()
-                        groupRoom.wakeActiveGroup()
+                        // 1.9.12: restore does not wake the group;
+                        // members wake in rotation when Ruang Ngopi
+                        // is opened.
                         Toast.makeText(
                             this@MainActivity,
                             "Backup diimpor • $added pesan grup baru" +

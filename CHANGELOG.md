@@ -1,5 +1,11 @@
 # Change log
 
+## 1.9.12
+
+- Halaman Akun tidak lagi membangunkan semua akun; anggota grup dibangunkan bergilir maksimal 3 siap dengan aksi satu per satu saat grup dibuka di Ruang Ngopi.
+- Backup Lokal bisa menyertakan cookie sesi login akun dengan opt-in eksplisit, wajib terenkripsi passphrase kuat, agar restore tidak perlu login ulang bila server masih menerima sesi.
+- Metadata akun yang dibackup lebih lengkap: nama, pin, urutan, weekly, status, dan pengaturan per akun, digabung per ID tanpa duplikat.
+
 ## 1.9.11
 
 - Mode hemat otomatis saat RAM rendah atau baterai di bawah 20%: WebView hangat dikurangi, polling diperlambat, statusnya terlihat di Ruang Ngopi.

@@ -420,6 +420,56 @@ object WakeQueuePolicy {
     }
 }
 
+/**
+ * 1.9.12 (Fatih): halaman Akun tidak membangunkan semua akun. Daftar akun
+ * hanya metadata/status terakhir; anggota grup dibangunkan bergilir hanya
+ * saat grup dibuka di Ruang Ngopi (atau aksi dispatch/panggilan yang
+ * memang sedang berjalan). Membuka satu akun eksplisit hanya membangunkan
+ * akun itu.
+ */
+object GroupWakeGatePolicy {
+
+    /** Tab names mirror HomeTab without coupling this pure file to UI. */
+    fun mayInitiateGroupWake(
+        homeTabName: String,
+        activeDispatchCount: Int,
+        callMemberCount: Int
+    ): Boolean =
+        homeTabName == "GROUP_ROOM" ||
+            activeDispatchCount > 0 || callMemberCount > 0
+
+    /** Opening the account list wakes nobody. */
+    fun accountListWakeIds(accountIds: List<String>): List<String> =
+        emptyList()
+
+    data class WakePlan(
+        val wakeNowIds: List<String>,
+        val waitingIds: List<String>
+    )
+
+    /**
+     * Rotating wake when a group opens: lease/dispatch owners first, at
+     * most [maxReady] ready, heavy loads still serial in the caller.
+     * Accounts outside the group never enter the plan.
+     */
+    fun planGroupWake(
+        memberIds: List<String>,
+        warmIds: Set<String>,
+        priorityIds: Set<String>,
+        maxReady: Int = WakeQueuePolicy.MAX_ACTIVE
+    ): WakePlan {
+        val members = memberIds.distinct()
+        val ordered = members.sortedByDescending { it in priorityIds }
+        val readySlots = (maxReady - ordered.count { it in warmIds })
+            .coerceAtLeast(0)
+        val sleeping = ordered.filter { it !in warmIds }
+        return WakePlan(
+            wakeNowIds = sleeping.take(readySlots),
+            waitingIds = sleeping.drop(readySlots)
+        )
+    }
+}
+
 /** Eco mode (1.9.9): low RAM or battery below 20% lightens the app. */
 object EcoModePolicy {
     data class EcoState(

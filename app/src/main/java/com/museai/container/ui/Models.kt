@@ -292,7 +292,10 @@ data class BackupRestorePreview(
     val messageCount: Int = 0,
     val appVersion: String = "",
     val exportedAtText: String = "",
-    val encrypted: Boolean = false
+    val encrypted: Boolean = false,
+    /** 1.9.12: counts only, never cookie values. */
+    val sessionAccountCount: Int = 0,
+    val sessionCookieCount: Int = 0
 )
 
 /** Accessible dark identity palette; tint is derived with low alpha. */

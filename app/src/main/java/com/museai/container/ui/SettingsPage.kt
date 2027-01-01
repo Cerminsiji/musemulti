@@ -100,6 +100,8 @@ fun SettingsPage(
     /** 1.8.0 smart RAM + backup hooks (defaults keep old callers working). */
     deviceRamPercent: Int = 0,
     backupEncryptionEnabled: Boolean = false,
+    backupIncludeSessionCookies: Boolean = false,
+    onToggleBackupIncludeSessionCookies: (Boolean) -> Unit = {},
     onToggleBackupEncryption: (Boolean) -> Unit = {},
     backupPassphrase: String = "",
     onBackupPassphraseChange: (String) -> Unit = {},
@@ -639,7 +641,7 @@ fun SettingsPage(
                             Icon(Icons.Rounded.Backup, contentDescription = null, tint = MuseColors.Accent)
                             Column {
                                 Text("Backup Lokal", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = MuseColors.TextPrimary)
-                                Text("Konfigurasi akun + riwayat Ruang Ngopi, tanpa password/cookie/token", style = MaterialTheme.typography.bodySmall, color = MuseColors.TextSecondary)
+                                Text("Akun + grup + riwayat Ruang Ngopi; cookie sesi hanya bila kamu aktifkan di bawah", style = MaterialTheme.typography.bodySmall, color = MuseColors.TextSecondary)
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -664,6 +666,26 @@ fun SettingsPage(
                         HorizontalDivider(color = MuseColors.BorderSubtle)
                         SettingsToggleRow(
                             icon = Icons.Rounded.Lock,
+                            title = "Sertakan cookie sesi login akun",
+                            subtitle = "Opt-in per ekspor. File berisi sesi login: siapa pun dengan file + passphrase dapat masuk akun. Wajib terenkripsi, passphrase min. 12 karakter.",
+                            checked = backupIncludeSessionCookies,
+                            onCheckedChange =
+                                onToggleBackupIncludeSessionCookies
+                        )
+                        if (backupIncludeSessionCookies) {
+                            Text(
+                                "Cookie sesi dipulihkan tanpa login ulang " +
+                                    "bila server masih menerimanya; cookie " +
+                                    "bisa kedaluwarsa atau dicabut server. " +
+                                    "Password tidak pernah disimpan aplikasi, " +
+                                    "jadi tidak bisa diambil dari cookie atau " +
+                                    "halaman login.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MuseColors.StatusDangerText
+                            )
+                        }
+                        SettingsToggleRow(
+                            icon = Icons.Rounded.Lock,
                             title = "Enkripsi Backup (AES-GCM)",
                             subtitle = "Ekspor dilindungi passphrase; tanpa passphrase file tidak bisa dibaca",
                             checked = backupEncryptionEnabled,
@@ -673,19 +695,22 @@ fun SettingsPage(
                             OutlinedTextField(
                                 value = backupPassphrase,
                                 onValueChange = { onBackupPassphraseChange(it.take(128)) },
-                                label = { Text("Passphrase backup (min. 8 karakter)") },
+                                label = { Text(if (backupIncludeSessionCookies) "Passphrase backup sesi (min. 12 karakter)" else "Passphrase backup (min. 8 karakter)") },
                                 supportingText = {
                                     Text(
                                         when {
                                             backupPassphrase.isEmpty() ->
                                                 "Passphrase tidak disimpan di perangkat. Lupa passphrase = backup tidak bisa dipulihkan."
+                                            backupIncludeSessionCookies &&
+                                                backupPassphrase.length < 12 ->
+                                                "Backup sesi: masih kurang ${12 - backupPassphrase.length} karakter."
                                             backupPassphrase.length < 8 ->
                                                 "Masih kurang ${8 - backupPassphrase.length} karakter."
                                             else -> "Siap. Ekspor berikutnya terenkripsi."
                                         }
                                     )
                                 },
-                                isError = backupPassphrase.isNotEmpty() && backupPassphrase.length < 8,
+                                isError = backupPassphrase.isNotEmpty() && backupPassphrase.length < if (backupIncludeSessionCookies) 12 else 8,
                                 singleLine = true,
                                 visualTransformation = if (showPassphrase) {
                                     androidx.compose.ui.text.input.VisualTransformation.None
@@ -748,7 +773,7 @@ fun SettingsPage(
                             )
                         }
                         Text(
-                            "Impor selalu menampilkan ringkasan isi backup dulu dan hanya diterapkan setelah kamu konfirmasi. Login/cookie tidak ikut terimpor; akun tetap perlu login ulang bila sesinya tidak ada.",
+                            "Impor selalu menampilkan ringkasan isi backup dulu dan hanya diterapkan setelah kamu konfirmasi. Bila backup berisi cookie sesi, sesi dipulihkan ke profil akun tanpa membangunkan WebView; server masih bisa menolak sesi yang kedaluwarsa.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MuseColors.TextSecondary
                         )
@@ -915,8 +940,22 @@ fun SettingsPage(
                             } else {
                                 ""
                             }) +
+                            (if (preview.sessionCookieCount > 0) {
+                                "• ${preview.sessionAccountCount} akun " +
+                                    "dengan sesi login " +
+                                    "(${preview.sessionCookieCount} cookie)\n"
+                            } else {
+                                ""
+                            }) +
                             "\nPengaturan dan konfigurasi akun akan digabung/ditimpa sesuai isi backup. " +
-                            "Password, cookie, dan sesi login tidak ikut dipulihkan.",
+                            if (preview.sessionCookieCount > 0) {
+                                "Cookie sesi akan dipulihkan; siapa pun " +
+                                    "dengan file ini + passphrase dapat " +
+                                    "masuk akun, dan server bisa menolak " +
+                                    "sesi yang kedaluwarsa."
+                            } else {
+                                "Backup ini tidak berisi cookie sesi."
+                            },
                         color = MuseColors.TextSecondary,
                         style = MaterialTheme.typography.bodySmall
                     )

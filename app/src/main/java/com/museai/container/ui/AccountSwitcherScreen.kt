@@ -201,6 +201,8 @@ fun AccountSwitcherScreen(
     onWakeGroup: () -> Unit = {},
     onWakeAccount: (MuseAccount) -> Unit = {},
     backupEncryptionEnabled: Boolean = false,
+    backupIncludeSessionCookies: Boolean = false,
+    onToggleBackupIncludeSessionCookies: (Boolean) -> Unit = {},
     onToggleBackupEncryption: (Boolean) -> Unit = {},
     backupPassphrase: String = "",
     onBackupPassphraseChange: (String) -> Unit = {},
@@ -312,6 +314,10 @@ fun AccountSwitcherScreen(
                         onCopyDiagnostics = onCopyDiagnostics,
                         deviceRamPercent = telemetry.deviceRamPercent,
                         backupEncryptionEnabled = backupEncryptionEnabled,
+                        backupIncludeSessionCookies =
+                            backupIncludeSessionCookies,
+                        onToggleBackupIncludeSessionCookies =
+                            onToggleBackupIncludeSessionCookies,
                         onToggleBackupEncryption = onToggleBackupEncryption,
                         backupPassphrase = backupPassphrase,
                         onBackupPassphraseChange = onBackupPassphraseChange,

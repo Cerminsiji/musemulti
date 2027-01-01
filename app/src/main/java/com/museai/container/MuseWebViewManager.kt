@@ -590,6 +590,97 @@ class MuseWebViewManager {
     fun accountsWithMuseCookies(accountIds: List<String>): Set<String> =
         accountsWithCookies(accountIds)
 
+    /**
+     * 1.9.12 session-cookie backup export. Reads each account profile's
+     * CookieManager directly: no WebView is created or woken. Values are
+     * returned only to the encrypted-backup caller and never logged. In
+     * the shared fallback only the claimed owner's session can be told
+     * apart, so only that account is exported.
+     */
+    fun exportSessionCookies(
+        accountIds: List<String>
+    ): List<AccountSessionBackup.CookieEntry> {
+        val urls = listOf("https://muse.ai", "https://www.muse.ai")
+        if (!isMultiProfileSupported) {
+            val owner = fallbackActiveAccountId ?: return emptyList()
+            if (owner !in accountIds) return emptyList()
+            val manager = CookieManager.getInstance()
+            return urls.flatMap { url ->
+                AccountSessionBackup.parseCookieHeader(
+                    owner, url, runCatching { manager.getCookie(url) }
+                        .getOrNull()
+                )
+            }.distinctBy { "${it.domain}|${it.name}" }
+        }
+        val store = ProfileStore.getInstance()
+        return accountIds.distinct().flatMap { id ->
+            val manager = runCatching {
+                store.getProfile(id)?.cookieManager
+            }.getOrNull() ?: return@flatMap emptyList()
+            urls.flatMap { url ->
+                AccountSessionBackup.parseCookieHeader(
+                    id, url, runCatching { manager.getCookie(url) }
+                        .getOrNull()
+                )
+            }.distinctBy { "${it.domain}|${it.name}" }
+        }
+    }
+
+    /**
+     * Restore validated session cookies into each account profile without
+     * waking any WebView. Returns counts only. The server may still
+     * expire/revoke a restored session; that is reported honestly by the
+     * caller, never hidden.
+     */
+    fun restoreSessionCookies(
+        entries: List<AccountSessionBackup.CookieEntry>
+    ): Pair<Int, Int> {
+        val valid = entries.filter { AccountSessionBackup.isValid(it) }
+        if (valid.isEmpty()) return 0 to 0
+        var restored = 0
+        val restoredAccounts = mutableSetOf<String>()
+        if (!isMultiProfileSupported) {
+            // Shared fallback: only the claimed owner may receive a
+            // session, otherwise logins would silently mix.
+            val owner = fallbackActiveAccountId ?: return 0 to 0
+            val manager = CookieManager.getInstance()
+            manager.setAcceptCookie(true)
+            valid.filter { it.accountId == owner }.forEach { entry ->
+                runCatching {
+                    manager.setCookie(
+                        entry.url,
+                        "${entry.name}=${entry.value}; Domain=${entry.domain}" +
+                            "; Path=/; Secure; HttpOnly"
+                    )
+                    restored++
+                    restoredAccounts += entry.accountId
+                }
+            }
+            runCatching { manager.flush() }
+            return restoredAccounts.size to restored
+        }
+        val store = ProfileStore.getInstance()
+        valid.groupBy { it.accountId }.forEach { (accountId, cookies) ->
+            val manager = runCatching {
+                store.getOrCreateProfile(accountId).cookieManager
+            }.getOrNull() ?: return@forEach
+            manager.setAcceptCookie(true)
+            cookies.forEach { entry ->
+                runCatching {
+                    manager.setCookie(
+                        entry.url,
+                        "${entry.name}=${entry.value}; Domain=${entry.domain}" +
+                            "; Path=/; Secure; HttpOnly"
+                    )
+                    restored++
+                    restoredAccounts += accountId
+                }
+            }
+            runCatching { manager.flush() }
+        }
+        return restoredAccounts.size to restored
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     @Suppress("DEPRECATION")
     fun getOrCreateWebView(
