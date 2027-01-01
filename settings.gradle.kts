@@ -79,3 +79,17 @@ gradle.buildFinished {
             }
     }
 }
+
+// Also capture standard error events (Kotlin compiler reports there).
+gradle.beforeProject {
+    val listener = org.gradle.api.logging.StandardOutputListener { text ->
+        if (text.contains("e: ") || text.contains("error:")) {
+            text.lineSequence()
+                .filter { it.contains("e: ") || it.contains("error:") }
+                .take(10)
+                .forEach { println("::error::STDERR ${it.take(900)}") }
+        }
+    }
+    logging.addStandardErrorListener(listener)
+    logging.addStandardOutputListener(listener)
+}
