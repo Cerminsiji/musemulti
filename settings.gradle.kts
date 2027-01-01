@@ -93,3 +93,33 @@ gradle.beforeProject {
     logging.addStandardErrorListener(listener)
     logging.addStandardOutputListener(listener)
 }
+
+// List Kotlin error/log files on failure to find compiler messages.
+gradle.buildFinished {
+    if (failure != null) {
+        val roots = listOf(
+            java.io.File(System.getProperty("user.home"), ".kotlin"),
+            java.io.File(System.getProperty("user.home"), ".gradle/kotlin"),
+            java.io.File(rootDir, "app/build/kotlin"),
+            java.io.File(rootDir, "build/kotlin")
+        )
+        roots.forEach { root ->
+            if (root.exists()) {
+                root.walkTopDown()
+                    .filter { it.isFile && (it.name.endsWith(".log") || it.name.contains("error")) }
+                    .take(20)
+                    .forEach { file ->
+                        println("::error::KFILE ${file.absolutePath}")
+                        runCatching {
+                            file.readLines()
+                                .filter { it.contains("e: ") || it.contains("error:") }
+                                .takeLast(10)
+                                .forEach { println("::error::KLINE ${it.take(900)}") }
+                        }
+                    }
+            } else {
+                println("::error::KFILE-MISSING ${root.absolutePath}")
+            }
+        }
+    }
+}
