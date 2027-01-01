@@ -710,7 +710,9 @@ fun SettingsPage(
                                         }
                                     )
                                 },
-                                isError = backupPassphrase.isNotEmpty() && backupPassphrase.length < if (backupIncludeSessionCookies) 12 else 8,
+                                isError = backupPassphrase.isNotEmpty() &&
+                                    backupPassphrase.length <
+                                    (if (backupIncludeSessionCookies) 12 else 8),
                                 singleLine = true,
                                 visualTransformation = if (showPassphrase) {
                                     androidx.compose.ui.text.input.VisualTransformation.None

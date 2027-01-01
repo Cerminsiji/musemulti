@@ -616,7 +616,7 @@ class MuseWebViewManager {
         return accountIds.distinct().flatMap { id ->
             val manager = runCatching {
                 store.getProfile(id)?.cookieManager
-            }.getOrNull() ?: return@flatMap emptyList()
+            }.getOrNull() ?: return@flatMap emptyList<AccountSessionBackup.CookieEntry>()
             urls.flatMap { url ->
                 AccountSessionBackup.parseCookieHeader(
                     id, url, runCatching { manager.getCookie(url) }
