@@ -125,7 +125,7 @@ class WakeRecoveryTest {
         assertTrue(
             WakePolicy.wakeLabel(
                 "a1", setOf("a1"), setOf("a1"), isWarm = true
-            ).contains("wake lease")
+            ).contains("Aktif mengerjakan tugas grup")
         )
         assertTrue(
             WakePolicy.wakeLabel(
