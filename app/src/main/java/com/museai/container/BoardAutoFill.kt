@@ -40,6 +40,59 @@ object BoardAutoFill {
 
     const val APPLY_CONFIDENCE = 70
 
+    /** One problem, one card: single source for board attention counts. */
+    data class BoardAttention(
+        val blockerTasks: List<TeamTask>,
+        val pendingConfirmations: List<PendingBoardConfirmation>,
+        val unreadNotifications: List<TeamNotification>
+    ) {
+        val blockerCount: Int get() = blockerTasks.size
+        val confirmationCount: Int get() = pendingConfirmations.size
+        val notificationCount: Int get() = unreadNotifications.size
+    }
+
+    fun boardAttention(
+        state: TeamWorkspaceState,
+        groupId: String
+    ): BoardAttention {
+        val blockerTasks = state.tasks.filter {
+            it.groupId == groupId &&
+                it.status == TeamTaskStatus.BLOCKER &&
+                it.title.trim().lowercase(Locale.ROOT) !in
+                    setOf("kosong", "-", "")
+        }.distinctBy { it.id }
+        val pending = state.pendingConfirmations
+            .filter { it.groupId == groupId }
+            .distinctBy {
+                it.sourceMessageKey + "|" + it.kind + "|" +
+                    normalize(it.title)
+            }
+        val unread = state.notifications.filter { notif ->
+            !notif.read &&
+                (notif.groupId.isBlank() || notif.groupId == groupId) &&
+                notif.kind != TeamNotifKind.CONFIRMATION &&
+                !(notif.kind == TeamNotifKind.BLOCKER &&
+                    blockerTasks.any { task ->
+                        task.id == notif.taskId ||
+                            (notif.body.isNotBlank() &&
+                                (normalize(notif.body) ==
+                                    normalize(task.blockerReason) ||
+                                    normalize(notif.body) ==
+                                        normalize(task.evidenceText))) ||
+                            (task.title.isNotBlank() &&
+                                normalize(notif.title).contains(
+                                    normalize(task.title)
+                                ))
+                    })
+        }.distinctBy {
+            it.dedupeKey.ifBlank {
+                it.kind.name + "|" + normalize(it.title) + "|" +
+                    normalize(it.body)
+            }
+        }
+        return BoardAttention(blockerTasks, pending, unread)
+    }
+
     private data class Extraction(
         val kind: String,
         val title: String,
@@ -89,6 +142,7 @@ object BoardAutoFill {
             input.members.map { it.accountId to it.label },
             input.atEpochMs
         )
+        next = autoResolveOrdinaryConfirmations(next, input.atEpochMs)
 
         val extractions = mutableListOf<Extraction>()
         val text = input.text.trim().take(4000)
@@ -151,19 +205,30 @@ object BoardAutoFill {
                         it.accountId == targetTask.ownerAccountId &&
                             it.groupId == input.groupId
                     }?.name ?: "Muse pemilik tugas"
-                    // 1.9.13: a report about another Muse's task
-                    // is information, not a takeover. Only a
-                    // status change needs owner/Fatih confirmation,
-                    // labelled with reporter + owner + evidence.
+                    // v2.0.0: an ordinary report about another
+                    // Muse's task is information, not a takeover,
+                    // and applies automatically labelled with
+                    // reporter + owner + evidence. Only an owner
+                    // change or an outcome-changing status conflict
+                    // (handled below) needs Fatih confirmation.
+                    val ownerChange = extraction.kind == "TASK" &&
+                        extraction.ownerAccountId.isNotBlank() &&
+                        extraction.ownerAccountId !=
+                            targetTask.ownerAccountId
                     effective = extraction.copy(
                         title = "Laporan ${input.senderLabel} tentang " +
                             "tugas $ownerLabel: ${targetTask.title}",
-                        conflictReason = "Laporan dari " +
-                            "${input.senderLabel} tentang tugas " +
-                            "$ownerLabel (bukan take over). " +
-                            "Bukti: ${extraction.evidenceText.ifBlank { extraction.detail }.take(160)}. " +
-                            "Terima untuk mengubah status, atau " +
-                            "tolak bila $ownerLabel belum setuju."
+                        ownerAccountId = if (ownerChange) {
+                            extraction.ownerAccountId
+                        } else {
+                            targetTask.ownerAccountId
+                        },
+                        conflictReason = if (ownerChange) {
+                            "Perubahan pemilik tugas $ownerLabel " +
+                                "perlu handoff/konfirmasi Fatih."
+                        } else {
+                            ""
+                        }
                     )
                 }
             }
@@ -190,8 +255,55 @@ object BoardAutoFill {
                     )
                 }
             }
-            val mustConfirm = effective.confidence < APPLY_CONFIDENCE ||
-                effective.conflictReason.isNotBlank()
+            // v2.0.0 important-only confirmation: cancelling an
+            // active decision, replacing the active evidence file,
+            // or a status regression/conflict that changes the
+            // outcome. Ordinary updates apply without Fatih.
+            if (effective.conflictReason.isBlank() && !input.isOwner) {
+                val target = resolveTask(next, input, effective)
+                effective = when {
+                    effective.kind == "DECISION" &&
+                        effective.supersedesId.isNotBlank() ->
+                        effective.copy(
+                            conflictReason = "Keputusan ini membatalkan " +
+                                "keputusan aktif di papan; perlu " +
+                                "konfirmasi Fatih."
+                        )
+                    effective.kind == "FILE" && target != null &&
+                        target.evidenceFileId.isNotBlank() &&
+                        effective.evidenceFileId.isNotBlank() &&
+                        effective.evidenceFileId !=
+                            target.evidenceFileId ->
+                        effective.copy(
+                            conflictReason = "File aktif tugas " +
+                                "\"${target.title}\" akan diganti; " +
+                                "perlu konfirmasi Fatih."
+                        )
+                    target != null &&
+                        target.status == TeamTaskStatus.DONE &&
+                        effective.status != null &&
+                        effective.status != TeamTaskStatus.DONE ->
+                        effective.copy(
+                            conflictReason = "Konflik status: tugas " +
+                                "\"${target.title}\" sudah selesai, " +
+                                "laporan baru mengubah hasilnya; " +
+                                "perlu konfirmasi Fatih."
+                        )
+                    target != null &&
+                        target.status == TeamTaskStatus.BLOCKER &&
+                        effective.status == TeamTaskStatus.DONE &&
+                        effective.evidenceText.isBlank() &&
+                        effective.evidenceFileId.isBlank() ->
+                        effective.copy(
+                            conflictReason = "Konflik status: tugas " +
+                                "\"${target.title}\" masih blocker " +
+                                "tanpa bukti selesai; perlu " +
+                                "konfirmasi Fatih."
+                        )
+                    else -> effective
+                }
+            }
+            val mustConfirm = needsOwnerConfirmation(effective, input)
             next = if (mustConfirm) {
                 queueConfirmation(next, input, effective)
             } else {
@@ -228,6 +340,123 @@ object BoardAutoFill {
         )
     }
 
+    /**
+     * v2.0.0: Fatih confirms only what is truly important — unclear
+     * takeover, owner change, cancelling an active decision, an
+     * outcome-changing status conflict, replacing the active file,
+     * sharing permission, or an irreversible/ambiguous assignment.
+     * Ordinary reports, blocker cleared/none, own-role updates,
+     * normal status, receipts, and clear broadcast handoffs apply
+     * automatically, even when phrased with a hedge.
+     */
+    private fun needsOwnerConfirmation(
+        extraction: Extraction,
+        input: IngestInput
+    ): Boolean {
+        // A recorded conflict is by construction important or
+        // ambiguous (including Fatih naming two possible owners).
+        if (extraction.conflictReason.isNotBlank()) return true
+        if (input.isOwner) return false
+        if (extraction.kind in setOf(
+                "PERMISSION", "SHARING", "SHARE_PERMISSION"
+            )
+        ) {
+            return true
+        }
+        if (extraction.confidence >= APPLY_CONFIDENCE) return false
+        // Low confidence only queues creations/assignments whose
+        // outcome would be guessed. Updates to existing board truth
+        // and information/receipt kinds stay automatic.
+        return extraction.kind in setOf(
+            "TASK", "DECISION", "HANDOFF", "TAKEOVER"
+        ) || (extraction.kind == "ROLE" &&
+            extraction.roleAccountId != input.senderAccountId)
+    }
+
+    /** Classify a queued confirmation from an older version. */
+    fun isImportantConfirmation(
+        pending: PendingBoardConfirmation
+    ): Boolean {
+        val reason = pending.reason.lowercase(Locale.ROOT)
+            .replace("bukan take over", "")
+            .replace("bukan takeover", "")
+            .replace("bukan ambil alih", "")
+        if (pending.kind in setOf(
+                "PERMISSION", "SHARING", "SHARE_PERMISSION"
+            )
+        ) {
+            return true
+        }
+        if (pending.kind == "TAKEOVER") return true
+        if (pending.kind == "HANDOFF" &&
+            pending.handoffToAccountId.isBlank()
+        ) {
+            return true
+        }
+        if (pending.kind == "DECISION" &&
+            pending.supersedesId.isNotBlank()
+        ) {
+            return true
+        }
+        val importantPhrases = listOf(
+            "take over", "ambil alih", "pindah pemilik",
+            "perubahan pemilik", "pemilik tugas ambigu",
+            "penerima handoff tidak", "keputusan aktif",
+            "file aktif", "izin berbagi", "tidak bisa dibatalkan",
+            "butuh file bukti", "mirip tugas",
+            "perubahan oleh muse lain", "konflik status",
+            "bertentangan dengan keputusan"
+        )
+        if (importantPhrases.any { reason.contains(it) }) return true
+        if (pending.confidence < APPLY_CONFIDENCE &&
+            pending.kind in setOf(
+                "TASK", "DECISION", "HANDOFF", "TAKEOVER"
+            )
+        ) {
+            return true
+        }
+        return false
+    }
+
+    /**
+     * Apply ordinary queued confirmations from older versions so the
+     * queue only keeps truly important decisions for Fatih. Their
+     * duplicate confirmation notifications are marked read, keeping
+     * blocker/notification/confirmation counts one-problem-one-card.
+     */
+    fun autoResolveOrdinaryConfirmations(
+        state: TeamWorkspaceState,
+        now: Long = System.currentTimeMillis()
+    ): TeamWorkspaceState {
+        var next = state
+        val ordinary = state.pendingConfirmations
+            .filterNot { isImportantConfirmation(it) }
+        ordinary.forEach { pending ->
+            next = acceptConfirmation(
+                next, pending.id, "Papan Kerja otomatis", now
+            )
+            next = next.copy(
+                notifications = next.notifications.map { notif ->
+                    if ((notif.kind == TeamNotifKind.CONFIRMATION &&
+                            (notif.dedupeKey.contains(
+                                pending.sourceMessageKey
+                            ) || notif.title.contains(pending.title))) ||
+                        (notif.kind == TeamNotifKind.TASK_CHANGED &&
+                            pending.taskId.isNotBlank() &&
+                            notif.dedupeKey.contains(
+                                "task:${pending.taskId}:"
+                            ) && notif.atEpochMs >= now)
+                    ) {
+                        notif.copy(read = true)
+                    } else {
+                        notif
+                    }
+                }
+            )
+        }
+        return next
+    }
+
     fun acceptConfirmation(
         state: TeamWorkspaceState,
         confirmationId: String,
@@ -261,7 +490,17 @@ object BoardAutoFill {
             roleAccountId = pending.roleAccountId,
             handoffToAccountId = pending.handoffToAccountId,
             dueAtEpochMs = pending.dueAtEpochMs,
-            evidenceText = pending.evidenceText
+            evidenceText = pending.evidenceText,
+            workaroundText = if (pending.kind == "WORKAROUND") {
+                pending.detail
+            } else {
+                ""
+            },
+            forwardedText = if (pending.kind == "FORWARDED") {
+                pending.detail
+            } else {
+                ""
+            }
         )
         var next = state.copy(
             pendingConfirmations = state.pendingConfirmations
@@ -495,6 +734,16 @@ object BoardAutoFill {
                 (lower.contains("blocker") ||
                     lower.contains("hambatan") ||
                     lower.contains("terhambat")) -> "UNBLOCKED"
+            // "blocker final Drive tidak ada": resolution word may
+            // follow the blocker subject, not only "blocker" itself.
+            Regex(
+                "(?i)\\b(blocker|hambatan)\\b[^.;]*\\b" +
+                    "(tidak ada|kosong|nihil|selesai|teratasi|beres|" +
+                    "tidak berlaku|clear)\\b"
+            ).containsMatchIn(lower) &&
+                !lower.contains("belum selesai") &&
+                !lower.contains("tidak selesai") &&
+                !lower.contains("masih blocker") -> "UNBLOCKED"
             listOf(
                 "workaround", "alternatifnya", "jalan lain",
                 "sementara pakai", "sementara gunakan", "fallback"
@@ -849,7 +1098,8 @@ object BoardAutoFill {
         lower: String
     ): Extraction? {
         val fileName = Regex(
-            "(?i)([\\w][\\w .()\\-]*\\.(txt|pdf|mp4|mov|png|jpe?g|docx?|xlsx?|pptx?|md|zip|mp3|wav))"
+            "(?i)([A-Za-z0-9][A-Za-z0-9._()\\-]*\\." +
+                "(txt|pdf|mp4|mov|png|jpe?g|docx?|xlsx?|pptx?|md|zip|mp3|wav))"
         ).find(clause)?.groupValues?.getOrNull(1)?.trim()
         val evidenceMarker = lower.contains("bukti selesai") ||
             lower.contains("hasilnya di") || lower.contains("file sudah") ||
@@ -857,7 +1107,11 @@ object BoardAutoFill {
         if (fileName == null && !evidenceMarker) return null
         val file = fileName?.let { name ->
             TeamLogic.boardFiles(state, input.groupId)
-                .firstOrNull { it.name.equals(name, ignoreCase = true) }
+                .firstOrNull {
+                    it.name.equals(name, ignoreCase = true) ||
+                        it.name.endsWith(name, ignoreCase = true) ||
+                        name.endsWith(it.name, ignoreCase = true)
+                }
         }
         val task = matchingTask(state, input.groupId, clause)
             ?: senderActiveTask(state, input)
@@ -1481,7 +1735,9 @@ object BoardAutoFill {
             "Perlu konfirmasi papan: ${extraction.title}",
             reason,
             dedupeKey = "confirm:${input.messageKey}:${normalize(extraction.title)}",
-            now = input.atEpochMs
+            now = input.atEpochMs,
+            groupId = input.groupId,
+            taskId = extraction.taskId
         )
     }
 

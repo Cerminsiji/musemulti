@@ -3,6 +3,7 @@ package com.museai.container
 import android.content.Context
 import android.util.Log
 import java.io.File
+import java.security.MessageDigest
 
 /** One isolated startup failure, shown in human language in recovery UI. */
 internal data class StartupIssue(
@@ -55,6 +56,80 @@ internal object SafeStartupPolicy {
         "notifikasi" -> "Tujuan notifikasi dilewati; aplikasi dibuka di daftar akun."
         "wake" -> "Bangun bergilir ditunda; akun luar grup tetap tidur."
         else -> "Sebagian fitur startup dilewati agar aplikasi tetap terbuka."
+    }
+}
+
+/**
+ * v2.0.0 popup acknowledgement.
+ *
+ * Closing "Mode aman startup" acknowledges the exact issue set for the
+ * installed version. Republishing the same issues (tab switch, resume,
+ * deferred startup, reopening the app) must not resurrect the popup.
+ * A new stage/message, or the same issue on a new app version, is a
+ * different key and may be shown once again. The recovery log itself is
+ * never deleted by acknowledgement; Fatih can still open/copy it from
+ * diagnostics.
+ */
+internal object StartupRecoveryAckPolicy {
+    fun issueKey(issue: StartupIssue, versionName: String): String {
+        val normalized = listOf(
+            versionName.trim(),
+            issue.stage.trim().lowercase(),
+            SafeStartupPolicy.redact(issue.message)
+                .lowercase()
+                .replace(Regex("\\s+"), " ")
+                .trim()
+        ).joinToString("|")
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(normalized.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    fun unacknowledged(
+        issues: List<StartupIssue>,
+        versionName: String,
+        acknowledgedKeys: Set<String>
+    ): List<StartupIssue> = issues
+        .distinctBy { issueKey(it, versionName) }
+        .filter { issueKey(it, versionName) !in acknowledgedKeys }
+
+    fun shouldShow(
+        issues: List<StartupIssue>,
+        versionName: String,
+        acknowledgedKeys: Set<String>
+    ): Boolean = unacknowledged(issues, versionName, acknowledgedKeys)
+        .isNotEmpty()
+
+    fun acknowledge(
+        issues: List<StartupIssue>,
+        versionName: String,
+        acknowledgedKeys: Set<String>
+    ): Set<String> = (acknowledgedKeys +
+        issues.map { issueKey(it, versionName) }).toList().takeLast(MAX_KEYS).toSet()
+
+    private const val MAX_KEYS = 100
+}
+
+/** Persistent acknowledgement keys; hashes only, no issue text/secrets. */
+internal class StartupRecoveryAckStore(context: Context) {
+    private val prefs = context.applicationContext
+        .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun load(): Set<String> = runCatching {
+        prefs.getStringSet(KEY_ACKED, emptySet())?.toSet() ?: emptySet()
+    }.getOrDefault(emptySet())
+
+    fun save(keys: Set<String>) {
+        runCatching {
+            prefs.edit()
+                .putStringSet(KEY_ACKED, keys.toList().takeLast(100).toSet())
+                .apply()
+        }
+    }
+
+    private companion object {
+        const val PREFS_NAME = "startup_recovery_ack"
+        const val KEY_ACKED = "acknowledged_issue_keys"
     }
 }
 

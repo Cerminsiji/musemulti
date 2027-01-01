@@ -32,8 +32,8 @@ android {
         applicationId = "com.cerminsiji.warkopmuse"
         minSdk = 26
         targetSdk = 34
-        versionCode = 44
-        versionName = "1.9.14"
+        versionCode = 200
+        versionName = "2.0.0"
 
     }
 

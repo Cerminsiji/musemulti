@@ -47,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.museai.container.BoardAutoFill
 import com.museai.container.ConnectorLogic
 import com.museai.container.ConnectorSharePermission
 import com.museai.container.ConnectorStatus
@@ -127,7 +128,10 @@ fun TeamWorkspacePage(
     val actingAccountId = TEAM_OWNER_ID
     val actingLabel = TEAM_OWNER_LABEL
     val accountLabels = remember(accounts) { accounts.associate { it.id to it.label } }
-    val unread = state.notifications.count { !it.read }
+    // One problem, one card: header, attention card, queue, and the
+    // notification badge all derive from the same attention source.
+    val attention = BoardAutoFill.boardAttention(state, activeGroupId)
+    val unread = attention.notificationCount
 
     fun toast(message: String) {
         Toast.makeText(context, message, Toast.LENGTH_LONG).show()
@@ -141,8 +145,7 @@ fun TeamWorkspacePage(
             .statusBarsPadding()
             .padding(horizontal = 14.dp)
     ) {
-        val pendingCount = state.pendingConfirmations
-            .count { it.groupId == activeGroupId }
+        val pendingCount = attention.confirmationCount
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -324,8 +327,9 @@ private fun ConfirmationQueueSection(
     actingLabel: String,
     toast: (String) -> Unit
 ) {
-    val pending = store.state.pendingConfirmations
-        .filter { it.groupId == activeGroupId }
+    val pending = BoardAutoFill.boardAttention(
+        store.state, activeGroupId
+    ).pendingConfirmations
     if (pending.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
@@ -1017,18 +1021,13 @@ private fun TasksTab(
             it.title.trim().lowercase() !in setOf("kosong", "-", "")
     }
 
-    val blockerTasks = tasks.filter { it.status == TeamTaskStatus.BLOCKER }
-    val pendingConfirmations = state.pendingConfirmations.count {
-        it.groupId == activeGroupId
-    }
-    // One problem, one card: notifications that merely repeat a
-    // blocker task or a pending confirmation are not shown again.
-    val unreadNotifs = state.notifications.filter {
-        !it.read && (it.groupId.isBlank() || it.groupId == activeGroupId) &&
-            it.kind != TeamNotifKind.CONFIRMATION &&
-            !(it.kind == TeamNotifKind.BLOCKER &&
-                blockerTasks.any { task -> task.id == it.taskId })
-    }
+    // One problem, one card: same attention source as the header
+    // and confirmation queue; duplicate blocker/confirmation
+    // notifications are not counted or shown again.
+    val attention = BoardAutoFill.boardAttention(state, activeGroupId)
+    val blockerTasks = attention.blockerTasks
+    val pendingConfirmations = attention.confirmationCount
+    val unreadNotifs = attention.unreadNotifications
     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (unreadNotifs.isNotEmpty() || blockerTasks.isNotEmpty() ||
             pendingConfirmations > 0

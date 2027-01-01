@@ -1,5 +1,13 @@
 # Change log
 
+## 2.0.0
+
+- Warkop Muse Android naik ke v2.0.0, selaras desktop Windows/macOS v2.0; auto-update dari 1.9.14 menerima versi ini.
+- Popup Mode aman startup yang sudah ditutup tidak muncul lagi untuk masalah yang sama, termasuk pindah tab dan buka ulang aplikasi; hanya masalah baru yang ditampilkan, dan popup tidak menutupi navigasi bawah.
+- Papan Kerja: hal biasa diterapkan otomatis tanpa konfirmasi owner, termasuk laporan info lintas pemilik, blocker tidak ada/selesai, update peran sendiri, status biasa, receipt, dan handoff broadcast yang jelas.
+- Konfirmasi owner hanya untuk hal benar-benar penting: take over tidak jelas, perubahan pemilik, keputusan yang membatalkan keputusan aktif, konflik status yang mengubah hasil, file aktif diganti, izin berbagi, atau tindakan yang tidak bisa dibatalkan.
+- Hitungan blocker, notifikasi, dan konfirmasi Papan Kerja konsisten dari satu sumber; satu masalah hanya satu kartu.
+
 ## 1.9.14
 
 - Perbaikan force close saat baru membuka aplikasi: startup diisolasi per tahap, fitur opsional yang gagal dimatikan sementara, dan daftar akun tetap dibuka.

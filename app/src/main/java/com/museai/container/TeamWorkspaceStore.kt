@@ -47,6 +47,14 @@ class TeamWorkspaceStore(private val context: Context) {
         // 1.9.14 safe startup: permission seeding/notifications/persist
         // failures must never force-close the account UI.
         runCatching {
+        // v2.0.0: ordinary confirmations queued by older versions
+        // apply automatically; only important ones wait for Fatih.
+        if (state.pendingConfirmations.any {
+                !BoardAutoFill.isImportantConfirmation(it)
+            }
+        ) {
+            mutate { BoardAutoFill.autoResolveOrdinaryConfirmations(it) }
+        }
         if (state.permissions.isEmpty()) {
             mutate { current ->
                 var next = current

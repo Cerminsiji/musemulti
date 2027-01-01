@@ -31,6 +31,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -279,6 +280,8 @@ class MainActivity : ComponentActivity() {
     private var startupRecoveryText by mutableStateOf<String?>(null)
     private var startupCriticalFailure by mutableStateOf(false)
     private var startupCrashLog: StartupCrashLog? = null
+    private var startupRecoveryAckStore: StartupRecoveryAckStore? = null
+    private var acknowledgedStartupIssueKeys: Set<String> = emptySet()
 
     private fun <T> safeStage(stage: String, fallback: () -> T, block: () -> T): T {
         val before = startupIssues.size
@@ -300,13 +303,41 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun publishStartupRecovery() {
-        if (startupIssues.isEmpty()) return
-        val lines = startupIssues.distinctBy { it.stage + it.message }.map {
-            "• ${SafeStartupPolicy.humanMessage(it.stage)}"
+        if (startupIssues.isEmpty()) {
+            startupRecoveryText = null
+            return
         }
+        // v2.0.0: an acknowledged issue stays closed across tab
+        // switches, resume, deferred startup, and app reopen. Only a
+        // new/changed issue (or a critical failure screen) is shown.
+        val visibleIssues = if (startupCriticalFailure) {
+            startupIssues.distinctBy { it.stage + it.message }
+        } else {
+            StartupRecoveryAckPolicy.unacknowledged(
+                startupIssues, installedVersion,
+                acknowledgedStartupIssueKeys
+            )
+        }
+        if (visibleIssues.isEmpty()) {
+            startupRecoveryText = null
+            return
+        }
+        val lines = visibleIssues
+            .distinctBy { SafeStartupPolicy.humanMessage(it.stage) }
+            .map { "• ${SafeStartupPolicy.humanMessage(it.stage)}" }
         startupRecoveryText = (lines + listOf(
             "Data akun, papan, dan sesi tidak dihapus. Log pemulihan bisa disalin untuk diperiksa."
         )).joinToString("\n")
+    }
+
+    private fun dismissStartupRecovery() {
+        acknowledgedStartupIssueKeys =
+            StartupRecoveryAckPolicy.acknowledge(
+                startupIssues, installedVersion,
+                acknowledgedStartupIssueKeys
+            )
+        startupRecoveryAckStore?.save(acknowledgedStartupIssueKeys)
+        startupRecoveryText = null
     }
 
     private fun copyStartupRecoveryLog() {
@@ -332,7 +363,15 @@ class MainActivity : ComponentActivity() {
         val startupStartedAt = SystemClock.elapsedRealtime()
         runCatching { installSplashScreen() }
         super.onCreate(savedInstanceState)
+        installedVersion = runCatching {
+            GitHubUpdateManager.getInstalledVersionName(this)
+        }.getOrDefault(installedVersion)
         startupCrashLog = runCatching { StartupCrashLog(this) }.getOrNull()
+        startupRecoveryAckStore = runCatching {
+            StartupRecoveryAckStore(this)
+        }.getOrNull()
+        acknowledgedStartupIssueKeys =
+            startupRecoveryAckStore?.load() ?: emptySet()
         // Record (redacted) then delegate: future force-closes leave a
         // copyable local log instead of vanishing without a trace.
         runCatching {
@@ -1066,18 +1105,36 @@ class MainActivity : ComponentActivity() {
                 startupRecoveryText?.let { recovery ->
                     Column(
                         modifier = Modifier.align(Alignment.BottomCenter)
-                            .padding(16.dp)
+                            .padding(
+                                start = 16.dp, end = 16.dp, top = 16.dp,
+                                // Keep the home bottom navigation and
+                                // Akun tab fully visible/tappable.
+                                bottom = if (activeAccount == null) {
+                                    92.dp
+                                } else {
+                                    16.dp
+                                }
+                            )
                             .background(Color(0xFFFFF1D6), RoundedCornerShape(16.dp))
                             .padding(14.dp)
                     ) {
                         Text("Mode aman startup", fontWeight = FontWeight.Bold)
                         Text(recovery, fontSize = 13.sp)
                         Spacer(modifier = Modifier.height(8.dp))
-                        Button(onClick = { copyStartupRecoveryLog() }) {
-                            Text("Salin log pemulihan")
-                        }
-                        Button(onClick = { startupRecoveryText = null }) {
-                            Text("Tutup")
+                        Row(
+                            horizontalArrangement =
+                                Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = { copyStartupRecoveryLog() }
+                            ) {
+                                Text("Salin log pemulihan")
+                            }
+                            Button(
+                                onClick = { dismissStartupRecovery() }
+                            ) {
+                                Text("Tutup")
+                            }
                         }
                     }
                 }
@@ -2574,6 +2631,18 @@ class MainActivity : ComponentActivity() {
             appendLine("Ruang bebas: ${"%.1f".format(telemetry.deviceFreeGb)} GB")
             appendLine("Splash: ${if (showWarkopSplash) "masih tampil" else "sudah hilang"} • batas ${SPLASH_HARD_TIMEOUT_MS} ms")
             appendLine("Startup warning: ${startupWarningMessage ?: "tidak ada"}")
+            val recoveryLog = startupCrashLog?.read().orEmpty()
+            if (recoveryLog.isNotBlank() || startupIssues.isNotEmpty()) {
+                appendLine("Log pemulihan startup:")
+                startupIssues.forEach {
+                    appendLine(SafeStartupPolicy.issueLine(it))
+                }
+                if (recoveryLog.isNotBlank()) {
+                    appendLine(
+                        SafeStartupPolicy.redact(recoveryLog).take(4000)
+                    )
+                }
+            }
             append("Update repo: Cerminsiji/musemulti • branch build-apk")
         }
     }
