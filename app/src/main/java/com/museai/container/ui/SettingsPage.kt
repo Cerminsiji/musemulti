@@ -695,15 +695,12 @@ fun SettingsPage(
                             OutlinedTextField(
                                 value = backupPassphrase,
                                 onValueChange = { onBackupPassphraseChange(it.take(128)) },
-                                label = { Text(if (backupIncludeSessionCookies) "Passphrase backup sesi (min. 12 karakter)" else "Passphrase backup (min. 8 karakter)") },
+                                label = { Text("Passphrase backup") },
                                 supportingText = {
                                     Text(
                                         when {
                                             backupPassphrase.isEmpty() ->
                                                 "Passphrase tidak disimpan di perangkat. Lupa passphrase = backup tidak bisa dipulihkan."
-                                            backupIncludeSessionCookies &&
-                                                backupPassphrase.length < 12 ->
-                                                "Backup sesi: masih kurang ${12 - backupPassphrase.length} karakter."
                                             backupPassphrase.length < 8 ->
                                                 "Masih kurang ${8 - backupPassphrase.length} karakter."
                                             else -> "Siap. Ekspor berikutnya terenkripsi."
@@ -711,8 +708,7 @@ fun SettingsPage(
                                     )
                                 },
                                 isError = backupPassphrase.isNotEmpty() &&
-                                    backupPassphrase.length <
-                                    (if (backupIncludeSessionCookies) 12 else 8),
+                                    backupPassphrase.length < 8,
                                 singleLine = true,
                                 visualTransformation = if (showPassphrase) {
                                     androidx.compose.ui.text.input.VisualTransformation.None
