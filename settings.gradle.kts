@@ -62,3 +62,20 @@ gradle.beforeProject {
         }
     }
 }
+
+// Read Kotlin daemon logs on failure; compiler error lines live there.
+gradle.buildFinished {
+    if (failure != null) {
+        val daemonDir = java.io.File(System.getProperty("user.home"), ".kotlin/daemon")
+        daemonDir.listFiles()
+            ?.filter { it.name.startsWith("kotlin-daemon") && it.name.endsWith(".log") }
+            ?.sortedByDescending { it.lastModified() }
+            ?.take(2)
+            ?.forEach { log ->
+                log.readLines()
+                    .filter { it.contains("e: ") || it.contains("error:") }
+                    .takeLast(15)
+                    .forEach { println("::error::DAEMONLOG ${it.take(900)}") }
+            }
+    }
+}
