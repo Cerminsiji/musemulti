@@ -215,6 +215,14 @@ object BoardAutoFill {
                         extraction.ownerAccountId.isNotBlank() &&
                         extraction.ownerAccountId !=
                             targetTask.ownerAccountId
+                    // Marking another Muse's task done changes the
+                    // outcome; that stays an owner confirmation.
+                    // Blocker cleared/none and normal status reports
+                    // remain ordinary and automatic.
+                    val crossOwnerDone =
+                        extraction.kind == "STATUS" &&
+                            extraction.status == TeamTaskStatus.DONE &&
+                            targetTask.status != TeamTaskStatus.DONE
                     effective = extraction.copy(
                         title = "Laporan ${input.senderLabel} tentang " +
                             "tugas $ownerLabel: ${targetTask.title}",
@@ -223,11 +231,16 @@ object BoardAutoFill {
                         } else {
                             targetTask.ownerAccountId
                         },
-                        conflictReason = if (ownerChange) {
-                            "Perubahan pemilik tugas $ownerLabel " +
-                                "perlu handoff/konfirmasi Fatih."
-                        } else {
-                            ""
+                        conflictReason = when {
+                            ownerChange ->
+                                "Perubahan pemilik tugas $ownerLabel " +
+                                    "perlu handoff/konfirmasi Fatih."
+                            crossOwnerDone ->
+                                "Laporan selesai dari " +
+                                    "${input.senderLabel} tentang tugas " +
+                                    "$ownerLabel mengubah hasil; perlu " +
+                                    "konfirmasi Fatih."
+                            else -> ""
                         }
                     )
                 }
